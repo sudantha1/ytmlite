@@ -124,6 +124,8 @@ class MainActivity : AppCompatActivity() {
             progressBar.visibility =
                 if (playbackState == Player.STATE_BUFFERING) View.VISIBLE else View.GONE
             if (playbackState == Player.STATE_READY) {
+                lastPlaybackError = null
+                syncMetadataWithController()
                 updateProgress()
             }
         }
@@ -133,6 +135,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            lastPlaybackError = null
             syncMetadataWithController()
             updateProgress()
             if (currentTab == Tab.RECENT) {
@@ -149,8 +152,9 @@ class MainActivity : AppCompatActivity() {
 
         override fun onPlayerError(error: PlaybackException) {
             progressBar.visibility = View.GONE
-            val rootCause = error.cause?.localizedMessage ?: error.errorCodeName
-            tvPlayerSubtitle.text = "Retry failed: $rootCause"
+            val causeMsg = error.cause?.localizedMessage ?: error.localizedMessage ?: error.errorCodeName
+            lastPlaybackError = "${error.errorCodeName}\n\n$causeMsg"
+            tvPlayerSubtitle.text = "Tap for error: $causeMsg"
             btnPlayPause.setImageResource(R.drawable.ic_play)
         }
     }
@@ -313,6 +317,16 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupListeners() {
         btnAccount.setOnClickListener { showAccountAndPoTokenDialog() }
+
+        tvPlayerSubtitle.setOnClickListener {
+            val detail = lastPlaybackError ?: return@setOnClickListener
+            AlertDialog.Builder(this)
+                .setTitle("Playback Error Details")
+                .setMessage(detail)
+                .setPositiveButton("OK", null)
+                .show()
+        }
+
         tabSearch.setOnClickListener { switchTab(Tab.SEARCH) }
         tabFavorites.setOnClickListener { switchTab(Tab.FAVORITES) }
         tabRecent.setOnClickListener { switchTab(Tab.RECENT) }
@@ -539,6 +553,7 @@ class MainActivity : AppCompatActivity() {
     @OptIn(UnstableApi::class)
     private fun playQueue(songs: List<SongItem>, startIndex: Int) {
         val controller = mediaController ?: return
+        lastPlaybackError = null
         val mediaItems = songs.map { item ->
             val extras = Bundle().apply {
                 putLong("durationSec", item.durationSec)
