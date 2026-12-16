@@ -48,17 +48,26 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          # GitHub runs steps with `bash -e`; capture gradle's status without aborting.
+          set +e
           ./gradlew :app:assembleRelease --no-daemon > build.log 2>&1
           status=$?
           if [ $status -ne 0 ]; then
-            # Surface the failure as a check annotation so it is readable via the API
+            # Surface the failure as a check annotation + step summary (readable via API/UI)
             python3 - <<'PYEOF'
           import os
           path = 'build.log'
           lines = open(path, errors='replace').read().splitlines() if os.path.exists(path) else ['build.log missing']
           tail = lines[-60:]
-          msg = '\n'.join(tail).replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
-          print(f"::error title=Gradle build failed::{msg}")
+          msg = '\n'.join(tail)
+          if len(msg) > 6000:
+              msg = '...(truncated)...\n' + msg[-6000:]
+          esc = msg.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+          print(f"::error title=Gradle build failed::{esc}")
+          summary = os.environ.get('GITHUB_STEP_SUMMARY')
+          if summary:
+              with open(summary, 'a') as f:
+                  f.write('### Gradle build failed\n\n```\n' + msg + '\n```\n')
           PYEOF
             exit $status
           fi
