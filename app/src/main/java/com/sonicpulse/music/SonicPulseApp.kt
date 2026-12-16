@@ -5,6 +5,10 @@ import android.content.Context
 import android.os.Build
 import android.os.StrictMode
 import android.webkit.WebView
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
 import com.sonicpulse.music.data.AccountPrefs
 import com.sonicpulse.music.data.NetworkClient
 import com.sonicpulse.music.data.SonicPulseEngine
@@ -12,7 +16,7 @@ import com.sonicpulse.music.player.DirectAudioCache
 import okhttp3.OkHttp
 import java.io.File
 
-class SonicPulseApp : Application() {
+class SonicPulseApp : Application(), ImageLoaderFactory {
 
     override fun attachBaseContext(base: Context) {
         val process = currentProcessName()
@@ -50,6 +54,28 @@ class SonicPulseApp : Application() {
         AccountPrefs.init(applicationContext)
         DirectAudioCache.init(applicationContext)
         SonicPulseEngine.init(applicationContext)
+    }
+
+    /**
+     * Global Coil ImageLoader backed by NetworkClient.sharedOkHttpClient (Smart DoH DNS fallback)
+     * so album & song cover art on lh3.googleusercontent.com / i.ytimg.com always loads reliably.
+     */
+    override fun newImageLoader(): ImageLoader {
+        return ImageLoader.Builder(this)
+            .okHttpClient { NetworkClient.sharedOkHttpClient }
+            .memoryCache {
+                MemoryCache.Builder(this)
+                    .maxSizePercent(0.20)
+                    .build()
+            }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(File(cacheDir, "image_cache"))
+                    .maxSizeBytes(32L * 1024L * 1024L)
+                    .build()
+            }
+            .respectCacheHeaders(false)
+            .build()
     }
 
     private fun currentProcessName(): String =

@@ -1382,7 +1382,10 @@ class MainActivity : AppCompatActivity() {
                 if (card.browseId.startsWith("LOCAL_PL_")) {
                     withContext(Dispatchers.IO) { libraryDb.getLocalPlaylistSongs(card.browseId) }
                 } else {
-                    SonicPulseEngine.getCollectionSongs(card.browseId)
+                    SonicPulseEngine.getCollectionSongs(
+                        browseId = card.browseId,
+                        fallbackThumbnailUrl = card.thumbnailUrl
+                    )
                 }
             }.onSuccess { songs ->
                 progress.visibility = View.GONE
@@ -1542,6 +1545,10 @@ class MainActivity : AppCompatActivity() {
         controller.prepare()
         controller.play()
         syncMiniPlayerMetadata()
+        controller.sendCustomCommand(PlaybackService.CMD_RESET_RADIO_STATE, Bundle.EMPTY)
+        if (songs.size <= 8) {
+            controller.sendCustomCommand(PlaybackService.CMD_LOAD_MORE_QUEUE, Bundle.EMPTY)
+        }
     }
 
     private fun syncMiniPlayerWithController() {
@@ -1566,7 +1573,10 @@ class MainActivity : AppCompatActivity() {
         val md = controller.mediaMetadata
         tvMiniTitle.text = md.title ?: ""
         tvMiniArtist.text = md.artist ?: ""
-        ivMiniThumb.load(md.artworkUri) {
+        val vid = controller.currentMediaItem?.mediaId?.let { SongItem.extractVideoId(it) }.orEmpty()
+        val thumbUrl = md.artworkUri?.toString()?.takeIf { it.isNotBlank() }
+            ?: if (vid.length == 11) "https://i.ytimg.com/vi/$vid/hqdefault.jpg" else null
+        ivMiniThumb.load(thumbUrl) {
             size(128, 128)
             crossfade(false)
             transformations(RoundedCornersTransformation(14f))

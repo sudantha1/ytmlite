@@ -590,7 +590,11 @@ class HomeFeedAdapter(
             val view = LayoutInflater.from(parent.context).inflate(R.layout.item_carousel_card, parent, false)
             return CardVH(view) { pos ->
                 when (val item = currentList.getOrNull(pos)) {
-                    is CarouselItem.Song -> onSongClick(item.allSongs, item.idx)
+                    is CarouselItem.Song -> {
+                        val songsOnly = currentList.filterIsInstance<CarouselItem.Song>().map { it.song }
+                        val exactIdx = songsOnly.indexOfFirst { it.videoId == item.song.videoId }.coerceAtLeast(0)
+                        onSongClick(songsOnly, exactIdx)
+                    }
                     is CarouselItem.Card -> onCollectionClick(item.card)
                     null -> Unit
                 }
@@ -660,13 +664,7 @@ class HomeFeedAdapter(
                     }
 
                 override fun areContentsTheSame(oldItem: CarouselItem, newItem: CarouselItem): Boolean =
-                    when {
-                        oldItem is CarouselItem.Song && newItem is CarouselItem.Song ->
-                            oldItem.song == newItem.song
-                        oldItem is CarouselItem.Card && newItem is CarouselItem.Card ->
-                            oldItem.card == newItem.card
-                        else -> false
-                    }
+                    oldItem == newItem
             }
         }
     }

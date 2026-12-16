@@ -371,33 +371,43 @@ class NowPlayingActivity : AppCompatActivity() {
         tvTitle.text = md.title ?: ""
         tvArtist.text = md.artist ?: ""
 
-        val artUrl = md.artworkUri?.toString()
+        val mediaId = item?.mediaId
+        val videoId = mediaId?.let { SongItem.extractVideoId(it) }.orEmpty()
+        val fallbackUrl = if (videoId.length == 11) "https://i.ytimg.com/vi/$videoId/hqdefault.jpg" else null
+        val artUrl = md.artworkUri?.toString()?.takeIf { it.isNotBlank() } ?: fallbackUrl
         if (artUrl != lastArtUrl) {
             lastArtUrl = artUrl
-            ivArtwork.load(md.artworkUri) {
-                size(540, 540)
-                allowHardware(false) // Required for Palette extraction
-                crossfade(220)
-                transformations(RoundedCornersTransformation(34f))
-                placeholder(R.drawable.bg_rounded)
-                error(R.drawable.bg_rounded)
-                target(
-                    onSuccess = { drawable ->
-                        ivArtwork.setImageDrawable(drawable)
-                        val bmp = (drawable as? BitmapDrawable)?.bitmap
-                        if (bmp != null) applyAmbientGlassGradient(bmp)
-                    },
-                    onError = { drawable ->
-                        ivArtwork.setImageDrawable(drawable)
-                    }
-                )
-            }
+            loadArtworkWithFallback(artUrl, fallbackUrl)
         }
 
-        val mediaId = item?.mediaId
         lifecycleScope.launch {
             isCurrentFav = mediaId != null && withContext(Dispatchers.IO) { libraryDb.isFavorite(mediaId) }
             updateFavoriteIcon()
+        }
+    }
+
+    private fun loadArtworkWithFallback(primaryUrl: String?, fallbackUrl: String?) {
+        ivArtwork.load(primaryUrl) {
+            size(540, 540)
+            allowHardware(false) // Required for Palette extraction
+            crossfade(220)
+            transformations(RoundedCornersTransformation(34f))
+            placeholder(R.drawable.bg_rounded)
+            error(R.drawable.bg_rounded)
+            target(
+                onSuccess = { drawable ->
+                    ivArtwork.setImageDrawable(drawable)
+                    val bmp = (drawable as? BitmapDrawable)?.bitmap
+                    if (bmp != null) applyAmbientGlassGradient(bmp)
+                },
+                onError = { drawable ->
+                    if (!fallbackUrl.isNullOrBlank() && primaryUrl != fallbackUrl) {
+                        loadArtworkWithFallback(fallbackUrl, null)
+                    } else {
+                        ivArtwork.setImageDrawable(drawable)
+                    }
+                }
+            )
         }
     }
 
@@ -493,25 +503,34 @@ class NowPlayingActivity : AppCompatActivity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(getColor(R.color.surface_dark))
-            setPadding(0, 28, 0, 28)
+            setPadding(0, 28, 0, 24)
         }
         val header = TextView(this).apply {
-            text = "Up Next ($count)"
+            text = "Up Next ($count • Nonstop)"
             setTextColor(Color.WHITE)
             textSize = 18f
-            setPadding(44, 8, 44, 24)
+            setPadding(44, 8, 44, 18)
         }
         root.addView(header)
 
+        val lm = LinearLayoutManager(this@NowPlayingActivity)
         val rv = RecyclerView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                (resources.displayMetrics.heightPixels * 0.55f).toInt()
+                (resources.displayMetrics.heightPixels * 0.58f).toInt()
             )
-            layoutManager = LinearLayoutManager(this@NowPlayingActivity)
+            layoutManager = lm
+        }
+
+        val loadingFooter = ProgressBar(this).apply {
+            isIndeterminate = true
+            visibility = View.GONE
+            setPadding(0, 12, 0, 12)
         }
 
         val queueItems = (0 until c.mediaItemCount).map { c.getMediaItemAt(it) }.toMutableList()
+        var isRequestingMore = false
+
         val adapter = object : RecyclerView.Adapter<QueueVH>() {
             override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): QueueVH {
                 val view = LayoutInflater.from(parent.context).inflate(R.layout.item_queue_song, parent, false)
@@ -526,7 +545,10 @@ class NowPlayingActivity : AppCompatActivity() {
                     if (isCurrent) getColor(R.color.accent_pulse) else getColor(R.color.text_primary)
                 )
                 holder.tvArtist.text = item.mediaMetadata.artist ?: ""
-                holder.ivThumb.load(item.mediaMetadata.artworkUri) {
+                val vid = SongItem.extractVideoId(item.mediaId)
+                val thumbUrl = item.mediaMetadata.artworkUri?.toString()?.takeIf { it.isNotBlank() }
+                    ?: if (vid.length == 11) "https://i.ytimg.com/vi/$vid/hqdefault.jpg" else null
+                holder.ivThumb.load(thumbUrl) {
                     size(120, 120)
                     crossfade(false)
                     transformations(RoundedCornersTransformation(10f))
@@ -548,7 +570,7 @@ class NowPlayingActivity : AppCompatActivity() {
                     if (idx in 0 until c.mediaItemCount && c.mediaItemCount > 1) {
                         c.removeMediaItem(idx)
                         queueItems.removeAt(idx)
-                        header.text = "Up Next (${queueItems.size})"
+                        header.text = "Up Next (${queueItems.size} • Nonstop)"
                         notifyItemRemoved(idx)
                     }
                 }
@@ -557,11 +579,69 @@ class NowPlayingActivity : AppCompatActivity() {
             override fun getItemCount(): Int = queueItems.size
         }
 
+        fun syncQueueFromPlayer() {
+            val newCount = c.mediaItemCount
+            if (newCount > queueItems.size) {
+                val oldSize = queueItems.size
+                for (i in oldSize until newCount) {
+                    queueItems.add(c.getMediaItemAt(i))
+                }
+                adapter.notifyItemRangeInserted(oldSize, newCount - oldSize)
+                header.text = "Up Next ($newCount • Nonstop)"
+                isRequestingMore = false
+                loadingFooter.visibility = View.GONE
+            }
+        }
+
+        val queueTimelineListener = object : Player.Listener {
+            override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+                syncQueueFromPlayer()
+            }
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                adapter.notifyItemRangeChanged(0, queueItems.size)
+            }
+        }
+        c.addListener(queueTimelineListener)
+
+        rv.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                if (dy <= 0 || isRequestingMore) return
+                val total = lm.itemCount
+                val lastVisible = lm.findLastVisibleItemPosition()
+                if (lastVisible >= total - 4) {
+                    isRequestingMore = true
+                    loadingFooter.visibility = View.VISIBLE
+                    c.sendCustomCommand(PlaybackService.CMD_LOAD_MORE_QUEUE, Bundle.EMPTY)
+                    // Safety reset in case network is offline so user can retry scroll
+                    lifecycleScope.launch {
+                        delay(6_000L)
+                        if (isRequestingMore) {
+                            isRequestingMore = false
+                            loadingFooter.visibility = View.GONE
+                        }
+                    }
+                }
+            }
+        })
+
+        dialog.setOnDismissListener {
+            c.removeListener(queueTimelineListener)
+        }
+
         rv.adapter = adapter
         rv.scrollToPosition(c.currentMediaItemIndex.coerceAtLeast(0))
         root.addView(rv)
+        root.addView(loadingFooter)
         dialog.setContentView(root)
         dialog.show()
+
+        // If queue is short on open, proactively load more nonstop songs right away
+        if (count <= 15) {
+            isRequestingMore = true
+            loadingFooter.visibility = View.VISIBLE
+            c.sendCustomCommand(PlaybackService.CMD_LOAD_MORE_QUEUE, Bundle.EMPTY)
+        }
     }
 
     private fun showLyricsBottomSheet() {

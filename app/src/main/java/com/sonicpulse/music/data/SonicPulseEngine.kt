@@ -146,6 +146,11 @@ data class RemoteSearchEntry(
     val feedbackToken: String?
 )
 
+data class RadioQueuePage(
+    val songs: List<SongItem>,
+    val continuation: String?
+)
+
 data class LyricLine(
     val text: String,
     val startMs: Long = 0L,
@@ -642,9 +647,17 @@ object SonicPulseEngine {
         }
     }
 
-    suspend fun getCollectionSongs(browseId: String): List<SongItem> = withContext(Dispatchers.IO) {
+    suspend fun getCollectionSongs(
+        browseId: String,
+        fallbackThumbnailUrl: String? = null
+    ): List<SongItem> = withContext(Dispatchers.IO) {
         ensureVisitorDataIfNeeded()
-        val normalizedId = if (browseId.startsWith("PL") || browseId.startsWith("RDCLAK") || browseId == "LM") {
+        // Support YouTube Music Mix / Radio cards that use watchPlaylistEndpoint
+        if (browseId.startsWith("RD_WATCH:")) {
+            val playlistId = browseId.removePrefix("RD_WATCH:")
+            return@withContext getRadioQueue(playlistId = playlistId).songs
+        }
+        val normalizedId = if (browseId.startsWith("PL") || browseId.startsWith("RDCLAK") || browseId == "LM" || browseId.startsWith("OLAK")) {
             "VL$browseId"
         } else {
             browseId
@@ -656,7 +669,118 @@ object SonicPulseEngine {
         )
         check(response.status.isSuccess()) { "Browse failed (HTTP ${response.status.value})" }
         val root = NetworkClient.sharedJson.parseToJsonElement(response.bodyAsTextLimited(FEED_LIMIT_BYTES)).jsonObject
-        extractAllSongs(root).distinctBy { it.videoId }
+        val headerThumb = extractHeaderThumbnailUrl(root) ?: normalizeThumbnailUrl(fallbackThumbnailUrl)
+
+        // Extract from the primary playlist/album shelf first so bottom "Related / Other versions" never mix in
+        val primaryContainer: JsonObject = findFirstObject(root, "musicPlaylistShelfRenderer")
+            ?: findFirstObject(root, "musicShelfRenderer")
+            ?: root
+        val primarySongs = extractAllSongs(primaryContainer, fallbackThumb = headerThumb)
+        val songs = if (primarySongs.isNotEmpty()) {
+            primarySongs
+        } else {
+            extractAllSongs(root, fallbackThumb = headerThumb)
+        }
+        songs.distinctBy { it.videoId }
+    }
+
+    /**
+     * Fetches YouTube Music Up Next / Radio songs with infinite continuation support
+     * (matching Metrolist's YouTubeRadioParser).
+     */
+    suspend fun getRadioQueue(
+        videoId: String? = null,
+        playlistId: String? = null,
+        continuation: String? = null
+    ): RadioQueuePage = withContext(Dispatchers.IO) {
+        ensureVisitorDataIfNeeded()
+        val effectivePlaylistId = if (continuation == null) {
+            playlistId ?: videoId?.let { "RDAMVM$it" }
+        } else {
+            playlistId
+        }
+        val response = innerTube.next(
+            client = YouTubeClient.WEB_REMIX,
+            videoId = if (continuation == null) videoId else null,
+            playlistId = effectivePlaylistId,
+            continuation = continuation
+        )
+        if (!response.status.isSuccess()) {
+            return@withContext RadioQueuePage(emptyList(), null)
+        }
+        val root = response.bodyAsJsonObjectLimited(FEED_LIMIT_BYTES)
+        parseRadioQueueResponse(root)
+    }
+
+    private fun parseRadioQueueResponse(root: JsonObject): RadioQueuePage {
+        val tabs = (root["contents"] as? JsonObject)
+            ?.get("singleColumnMusicWatchNextResultsRenderer")?.let { it as? JsonObject }
+            ?.get("tabbedRenderer")?.let { it as? JsonObject }
+            ?.get("watchNextTabbedResultsRenderer")?.let { it as? JsonObject }
+            ?.get("tabs") as? JsonArray
+
+        val panelRenderer = (tabs?.getOrNull(0) as? JsonObject)
+            ?.get("tabRenderer")?.let { it as? JsonObject }
+            ?.get("content")?.let { it as? JsonObject }
+            ?.get("musicQueueRenderer")?.let { it as? JsonObject }
+            ?.get("content")?.let { it as? JsonObject }
+            ?.get("playlistPanelRenderer") as? JsonObject
+
+        val queuePanel = panelRenderer
+            ?: (root["continuationContents"] as? JsonObject)
+                ?.get("playlistPanelContinuation") as? JsonObject
+            ?: return RadioQueuePage(emptyList(), null)
+
+        val contents = queuePanel["contents"] as? JsonArray
+        val songs = mutableListOf<SongItem>()
+        contents?.forEach { el ->
+            val obj = el as? JsonObject ?: return@forEach
+            parsePlaylistPanelSong(obj)?.let(songs::add)
+        }
+
+        val conts = queuePanel["continuations"] as? JsonArray
+        val radioToken = conts?.firstNotNullOfOrNull { el ->
+            val obj = el as? JsonObject ?: return@firstNotNullOfOrNull null
+            (obj["nextRadioContinuationData"] as? JsonObject)?.get("continuation").primitiveText()
+                ?: (obj["nextContinuationData"] as? JsonObject)?.get("continuation").primitiveText()
+        }?.takeIf { it.isNotBlank() } ?: extractContinuationToken(queuePanel)
+
+        return RadioQueuePage(
+            songs = songs.distinctBy { it.videoId },
+            continuation = radioToken
+        )
+    }
+
+    private fun parsePlaylistPanelSong(item: JsonObject): SongItem? {
+        val renderer = (item["playlistPanelVideoRenderer"] as? JsonObject)
+            ?: (item["playlistPanelVideoWrapperRenderer"] as? JsonObject)
+                ?.get("primaryRenderer")?.let { it as? JsonObject }
+                ?.get("playlistPanelVideoRenderer") as? JsonObject
+            ?: return null
+
+        val videoId = renderer["videoId"].primitiveText()?.takeIf { it.isNotBlank() } ?: return null
+        val title = renderer["title"].runText()?.takeIf { it.isNotBlank() } ?: return null
+
+        val artistRuns = (renderer["longBylineText"] as? JsonObject)?.get("runs") as? JsonArray
+            ?: (renderer["shortBylineText"] as? JsonObject)?.get("runs") as? JsonArray
+        val artistParts = mutableListOf<String>()
+        artistRuns?.forEach { runEl ->
+            val text = (runEl as? JsonObject)?.get("text").primitiveText()?.trim().orEmpty()
+            if (text.isEmpty() || text == "•" || text == "·" || text == "&" || text == ",") return@forEach
+            if (parseDurationSeconds(text) == null && !text.matches(Regex("^\\d{4}$")) && artistParts.size < 2) {
+                artistParts.add(text)
+            }
+        }
+        val durationSec = parseDurationSeconds(renderer["lengthText"].runText().orEmpty()) ?: 0L
+        val thumb = extractThumbnailUrl(renderer) ?: fallbackYoutubeThumb(videoId)
+
+        return SongItem.fromVideoId(
+            videoId = videoId,
+            title = title,
+            artist = artistParts.joinToString(" • ").ifBlank { "YouTube Music" },
+            thumbnailUrl = thumb,
+            durationSec = durationSec
+        )
     }
 
     suspend fun getLyrics(videoId: String): LyricsResult? = withContext(Dispatchers.IO) {
@@ -861,14 +985,16 @@ object SonicPulseEngine {
         }
     }
 
-    private fun extractAllSongs(root: JsonObject): List<SongItem> {
+    private fun extractAllSongs(root: JsonObject, fallbackThumb: String? = null): List<SongItem> {
         val songs = mutableListOf<SongItem>()
         findAllObjects(root, "musicResponsiveListItemRenderer").forEach { renderer ->
-            parseListSong(renderer)?.let(songs::add)
+            parseListSong(renderer, fallbackThumb = fallbackThumb)?.let(songs::add)
         }
         if (songs.isEmpty()) {
             findAllObjects(root, "musicTwoRowItemRenderer").forEach { renderer ->
-                parseTwoRowSong(renderer)?.let(songs::add)
+                parseTwoRowSong(renderer)?.let { song ->
+                    songs.add(if (song.thumbnailUrl.isNullOrBlank() && fallbackThumb != null) song.copy(thumbnailUrl = fallbackThumb) else song)
+                }
             }
         }
         return songs
@@ -885,13 +1011,36 @@ object SonicPulseEngine {
         return cards
     }
 
-    private fun parseListSong(renderer: JsonObject): SongItem? {
+    private fun parseListSong(renderer: JsonObject, fallbackThumb: String? = null): SongItem? {
+        // If this row's primary navigationEndpoint is a browseEndpoint (Album/Playlist/Artist),
+        // it is a collection — NEVER misparse it as a song using a random menu/overlay videoId!
+        val nav = renderer["navigationEndpoint"] as? JsonObject
+        if (nav?.get("browseEndpoint") is JsonObject && renderer["playlistItemData"] == null) {
+            return null
+        }
+
+        val flexCols = renderer["flexColumns"] as? JsonArray ?: return null
+        val firstRunNav = flexCols.getOrNull(0)
+            ?.let { (it as? JsonObject)?.get("musicResponsiveListItemFlexColumnRenderer") as? JsonObject }
+            ?.get("text")?.let { it as? JsonObject }
+            ?.get("runs")?.let { it as? JsonArray }
+            ?.getOrNull(0)?.let { it as? JsonObject }
+            ?.get("navigationEndpoint") as? JsonObject
+
+        val overlayPlayEndpoint = (renderer["overlay"] as? JsonObject)
+            ?.get("musicItemThumbnailOverlayRenderer")?.let { it as? JsonObject }
+            ?.get("content")?.let { it as? JsonObject }
+            ?.get("musicPlayButtonRenderer")?.let { it as? JsonObject }
+            ?.get("playNavigationEndpoint") as? JsonObject
+
+        // Strict videoId extraction order (matching Metrolist — never scans unrelated menu endpoints)
         val videoId = (renderer["playlistItemData"] as? JsonObject)?.get("videoId").primitiveText()
-            ?: findFirstPrimitive(renderer, "videoId")
+            ?: (nav?.get("watchEndpoint") as? JsonObject)?.get("videoId").primitiveText()
+            ?: (firstRunNav?.get("watchEndpoint") as? JsonObject)?.get("videoId").primitiveText()
+            ?: (overlayPlayEndpoint?.get("watchEndpoint") as? JsonObject)?.get("videoId").primitiveText()
             ?: return null
         if (videoId.isBlank()) return null
 
-        val flexCols = renderer["flexColumns"] as? JsonArray ?: return null
         val title = flexCols.getOrNull(0)
             ?.let { (it as? JsonObject)?.get("musicResponsiveListItemFlexColumnRenderer") as? JsonObject }
             ?.get("text").runText()
@@ -925,7 +1074,7 @@ object SonicPulseEngine {
             durationSec = parseDurationSeconds(fixedText.orEmpty()) ?: 0L
         }
 
-        val thumb = extractThumbnailUrl(renderer)
+        val thumb = extractThumbnailUrl(renderer) ?: fallbackThumb ?: fallbackYoutubeThumb(videoId)
         return SongItem.fromVideoId(
             videoId = videoId,
             title = title,
@@ -936,17 +1085,33 @@ object SonicPulseEngine {
     }
 
     private fun parseTwoRowSong(renderer: JsonObject): SongItem? {
-        val nav = renderer["navigationEndpoint"] as? JsonObject
-        val videoId = (nav?.get("watchEndpoint") as? JsonObject)?.get("videoId").primitiveText()
-            ?: return null
-        if (videoId.isBlank()) return null
+        val nav = renderer["navigationEndpoint"] as? JsonObject ?: return null
+        // Mix / Radio cards that navigate via watchPlaylistEndpoint or browseEndpoint are NOT single songs
+        if (nav["browseEndpoint"] is JsonObject || nav["watchPlaylistEndpoint"] is JsonObject) {
+            return null
+        }
+        val watchEndpoint = nav["watchEndpoint"] as? JsonObject ?: return null
+        val videoId = watchEndpoint["videoId"].primitiveText()?.takeIf { it.isNotBlank() } ?: return null
 
         val title = renderer["title"].runText()?.takeIf { it.isNotBlank() } ?: return null
-        val subtitle = renderer["subtitle"].runText().orEmpty()
+        val subtitleRaw = renderer["subtitle"].runText().orEmpty()
+        val playlistId = watchEndpoint["playlistId"].primitiveText()
+
+        // Home Mix cards (e.g. "My Supermix", "Replay Mix", "Song mixes") have a Mix playlistId
+        // and no "Song •" / "Video •" prefix — route them as a Mix collection card instead of a single song!
+        if (!playlistId.isNullOrBlank() &&
+            (playlistId.startsWith("RDTMAK") || playlistId.startsWith("RDCLAK") || playlistId.startsWith("RDAMPL")) &&
+            (title.contains("mix", ignoreCase = true) || subtitleRaw.contains("mix", ignoreCase = true) ||
+                subtitleRaw.contains("playlist", ignoreCase = true))
+        ) {
+            return null
+        }
+
+        val subtitle = subtitleRaw
             .replace("Song • ", "")
             .replace("Video • ", "")
             .trim()
-        val thumb = extractThumbnailUrl(renderer)
+        val thumb = extractThumbnailUrl(renderer) ?: fallbackYoutubeThumb(videoId)
         return SongItem.fromVideoId(
             videoId = videoId,
             title = title,
@@ -958,13 +1123,28 @@ object SonicPulseEngine {
 
     private fun parseTwoRowCard(renderer: JsonObject, includeArtists: Boolean = true): BrowseCardItem? {
         val nav = renderer["navigationEndpoint"] as? JsonObject ?: return null
-        val browseEndpoint = nav["browseEndpoint"] as? JsonObject ?: return null
-        val browseId = browseEndpoint["browseId"].primitiveText()?.takeIf { it.isNotBlank() } ?: return null
-        if (browseId == "FEmusic_liked_videos" || browseId == "LM" || browseId == "SE") return null
+        val browseEndpoint = nav["browseEndpoint"] as? JsonObject
+        val watchPlaylistEndpoint = nav["watchPlaylistEndpoint"] as? JsonObject
+        val watchEndpoint = nav["watchEndpoint"] as? JsonObject
 
-        val pageType = (browseEndpoint["browseEndpointContextSupportedConfigs"] as? JsonObject)
-            ?.get("browseEndpointContextMusicConfig")?.let { it as? JsonObject }
-            ?.get("pageType").primitiveText()
+        val browseId: String
+        var pageType: String? = null
+        if (browseEndpoint != null) {
+            browseId = browseEndpoint["browseId"].primitiveText()?.takeIf { it.isNotBlank() } ?: return null
+            if (browseId == "FEmusic_liked_videos" || browseId == "LM" || browseId == "SE") return null
+            pageType = (browseEndpoint["browseEndpointContextSupportedConfigs"] as? JsonObject)
+                ?.get("browseEndpointContextMusicConfig")?.let { it as? JsonObject }
+                ?.get("pageType").primitiveText()
+        } else if (watchPlaylistEndpoint != null) {
+            val playlistId = watchPlaylistEndpoint["playlistId"].primitiveText()?.takeIf { it.isNotBlank() } ?: return null
+            browseId = "RD_WATCH:$playlistId"
+        } else if (watchEndpoint != null) {
+            val playlistId = watchEndpoint["playlistId"].primitiveText()?.takeIf { it.isNotBlank() } ?: return null
+            browseId = "RD_WATCH:$playlistId"
+        } else {
+            return null
+        }
+
         val isArtist = pageType == "MUSIC_PAGE_TYPE_ARTIST" ||
             pageType == "MUSIC_PAGE_TYPE_USER_CHANNEL" ||
             pageType == "MUSIC_PAGE_TYPE_LIBRARY_ARTIST" ||
@@ -1016,17 +1196,49 @@ object SonicPulseEngine {
         )
     }
 
+    private fun extractHeaderThumbnailUrl(root: JsonObject): String? {
+        val header = findFirstObject(root, "musicResponsiveHeaderRenderer")
+            ?: findFirstObject(root, "musicDetailHeaderRenderer")
+            ?: findFirstObject(root, "musicEditablePlaylistDetailHeaderRenderer")
+            ?: findFirstObject(root, "musicImmersiveHeaderRenderer")
+            ?: return null
+        return extractThumbnailUrl(header)
+    }
+
     private fun extractThumbnailUrl(obj: JsonObject): String? {
         val thumbContainer = (obj["thumbnail"] as? JsonObject)
             ?: (obj["thumbnailRenderer"] as? JsonObject)
             ?: return null
         val musicThumb = (thumbContainer["musicThumbnailRenderer"] as? JsonObject)
             ?.get("thumbnail")?.let { it as? JsonObject }
+            ?: (thumbContainer["croppedSquareThumbnailRenderer"] as? JsonObject)
+                ?.get("thumbnail")?.let { it as? JsonObject }
+            ?: (thumbContainer["thumbnail"] as? JsonObject)
             ?: thumbContainer
         val arr = musicThumb["thumbnails"] as? JsonArray ?: return null
-        return arr.lastOrNull()
+        val raw = arr.lastOrNull()
             ?.let { (it as? JsonObject)?.get("url").primitiveText() }
+        return normalizeThumbnailUrl(raw)
     }
+
+    private fun normalizeThumbnailUrl(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val trimmed = raw.trim()
+        val withScheme = when {
+            trimmed.startsWith("//") -> "https:$trimmed"
+            trimmed.startsWith("http://") -> "https://${trimmed.removePrefix("http://")}"
+            else -> trimmed
+        }
+        // Upgrade tiny 60px/120px Google artwork URLs to crisp 544px square without wasting RAM
+        return if (withScheme.contains("googleusercontent.com")) {
+            withScheme.replace(Regex("=w\\d+-h\\d+[^&]*$"), "=w544-h544-l90-rj")
+        } else {
+            withScheme
+        }
+    }
+
+    private fun fallbackYoutubeThumb(videoId: String): String =
+        "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
 
     private fun parseDurationSeconds(raw: String): Long? {
         val parts = raw.trim().split(":")

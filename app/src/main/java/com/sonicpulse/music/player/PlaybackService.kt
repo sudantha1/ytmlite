@@ -65,6 +65,9 @@ class PlaybackService : MediaSessionService() {
     private var stallWatchdogJob: Job? = null
     private var watchtimeJob: Job? = null
     private var reportedStartVideoId: String? = null
+    private var radioContinuation: String? = null
+    private var isLoadingRadio = false
+    private var radioLoadJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -141,6 +144,7 @@ class PlaybackService : MediaSessionService() {
                 if (player.playWhenReady) {
                     armStallWatchdog()
                 }
+                ensureInfiniteQueueIfNeeded(force = false)
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -192,6 +196,9 @@ class PlaybackService : MediaSessionService() {
                     Player.STATE_IDLE, Player.STATE_ENDED -> {
                         stallWatchdogJob?.cancel()
                         watchtimeJob?.cancel()
+                        if (playbackState == Player.STATE_ENDED && player.mediaItemCount > 0) {
+                            ensureInfiniteQueueIfNeeded(force = true, autoPlayWhenAppended = true)
+                        }
                     }
                 }
             }
@@ -220,6 +227,8 @@ class PlaybackService : MediaSessionService() {
                     .add(CMD_TOGGLE_FAVORITE)
                     .add(CMD_TOGGLE_REPEAT)
                     .add(CMD_REFRESH_CONTROLS)
+                    .add(CMD_LOAD_MORE_QUEUE)
+                    .add(CMD_RESET_RADIO_STATE)
                     .build()
                 return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                     .setAvailableSessionCommands(sessionCommands)
@@ -259,6 +268,16 @@ class PlaybackService : MediaSessionService() {
 
                     ACTION_REFRESH_CONTROLS -> {
                         refreshNotificationButtons()
+                    }
+
+                    ACTION_RESET_RADIO_STATE -> {
+                        radioContinuation = null
+                        radioLoadJob?.cancel()
+                        isLoadingRadio = false
+                    }
+
+                    ACTION_LOAD_MORE_QUEUE -> {
+                        ensureInfiniteQueueIfNeeded(force = true)
                     }
                 }
                 return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
@@ -556,6 +575,88 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    /**
+     * Keeps the Up Next queue playing nonstop (never capped at 20 tracks):
+     * - Automatically appends more YouTube Music Radio tracks when <= 5 songs remain,
+     *   or on-demand when the user scrolls to the bottom of the Queue sheet.
+     * - Uses continuation tokens when available, and seamlessly re-seeds a fresh Radio
+     *   from the last song in the queue if continuation runs out.
+     */
+    private fun ensureInfiniteQueueIfNeeded(
+        force: Boolean,
+        autoPlayWhenAppended: Boolean = false
+    ) {
+        if (isLoadingRadio) return
+        val count = player.mediaItemCount
+        if (count == 0) return
+        val currentIndex = player.currentMediaItemIndex.coerceAtLeast(0)
+        val remaining = count - 1 - currentIndex
+        if (!force && remaining > 5) return
+
+        val lastItem = player.getMediaItemAt(count - 1)
+        val seedVideoId = SongItem.extractVideoId(lastItem.mediaId)
+        val existingIds = HashSet<String>(count)
+        for (i in 0 until count) {
+            existingIds.add(SongItem.extractVideoId(player.getMediaItemAt(i).mediaId))
+        }
+        val tokenSnapshot = radioContinuation
+
+        isLoadingRadio = true
+        radioLoadJob = serviceScope.launch {
+            try {
+                var page = if (!tokenSnapshot.isNullOrBlank()) {
+                    runCatching { SonicPulseEngine.getRadioQueue(continuation = tokenSnapshot) }.getOrNull()
+                } else {
+                    null
+                }
+                if (page == null || page.songs.none { it.videoId !in existingIds }) {
+                    // Fresh radio seeded from the tail track so playback NEVER runs dry
+                    page = runCatching {
+                        SonicPulseEngine.getRadioQueue(videoId = seedVideoId)
+                    }.getOrNull()
+                }
+                if (page != null) {
+                    radioContinuation = page.continuation
+                    val freshSongs = page.songs.filter { it.videoId !in existingIds }
+                    if (freshSongs.isNotEmpty()) {
+                        val mediaItems = freshSongs.map(::songToMediaItem)
+                        withContext(Dispatchers.Main) {
+                            val wasEnded = player.playbackState == Player.STATE_ENDED
+                            val startInsertIdx = player.mediaItemCount
+                            player.addMediaItems(mediaItems)
+                            if (autoPlayWhenAppended && wasEnded && startInsertIdx < player.mediaItemCount) {
+                                player.seekTo(startInsertIdx, 0L)
+                                player.prepare()
+                                player.play()
+                            }
+                        }
+                    }
+                }
+            } finally {
+                isLoadingRadio = false
+            }
+        }
+    }
+
+    private fun songToMediaItem(item: SongItem): MediaItem {
+        val extras = Bundle().apply {
+            putLong("durationSec", item.durationSec)
+        }
+        val metadata = androidx.media3.common.MediaMetadata.Builder()
+            .setTitle(item.title)
+            .setArtist(item.artist)
+            .setExtras(extras)
+            .apply {
+                item.thumbnailUrl?.let { setArtworkUri(Uri.parse(it)) }
+            }
+            .build()
+        return MediaItem.Builder()
+            .setMediaId(item.url)
+            .setUri(item.url)
+            .setMediaMetadata(metadata)
+            .build()
+    }
+
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -571,6 +672,7 @@ class PlaybackService : MediaSessionService() {
         SleepTimerManager.bindPauseAction(null)
         stallWatchdogJob?.cancel()
         watchtimeJob?.cancel()
+        radioLoadJob?.cancel()
         serviceScope.cancel()
         streamPool.closeAll()
         mediaSession?.run {
@@ -587,6 +689,8 @@ class PlaybackService : MediaSessionService() {
         const val ACTION_TOGGLE_FAVORITE = "com.sonicpulse.music.ACTION_TOGGLE_FAVORITE"
         const val ACTION_TOGGLE_REPEAT = "com.sonicpulse.music.ACTION_TOGGLE_REPEAT"
         const val ACTION_REFRESH_CONTROLS = "com.sonicpulse.music.ACTION_REFRESH_CONTROLS"
+        const val ACTION_LOAD_MORE_QUEUE = "com.sonicpulse.music.ACTION_LOAD_MORE_QUEUE"
+        const val ACTION_RESET_RADIO_STATE = "com.sonicpulse.music.ACTION_RESET_RADIO_STATE"
 
         const val ACTION_WIDGET_PLAY_PAUSE = "com.sonicpulse.music.WIDGET_PLAY_PAUSE"
         const val ACTION_WIDGET_NEXT = "com.sonicpulse.music.WIDGET_NEXT"
@@ -595,6 +699,8 @@ class PlaybackService : MediaSessionService() {
         val CMD_TOGGLE_FAVORITE = SessionCommand(ACTION_TOGGLE_FAVORITE, Bundle.EMPTY)
         val CMD_TOGGLE_REPEAT = SessionCommand(ACTION_TOGGLE_REPEAT, Bundle.EMPTY)
         val CMD_REFRESH_CONTROLS = SessionCommand(ACTION_REFRESH_CONTROLS, Bundle.EMPTY)
+        val CMD_LOAD_MORE_QUEUE = SessionCommand(ACTION_LOAD_MORE_QUEUE, Bundle.EMPTY)
+        val CMD_RESET_RADIO_STATE = SessionCommand(ACTION_RESET_RADIO_STATE, Bundle.EMPTY)
     }
 }
 
