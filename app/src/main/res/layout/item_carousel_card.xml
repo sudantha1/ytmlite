@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:layout_width="142dp"
+    android:layout_width="154dp"
     android:layout_height="wrap_content"
     android:layout_marginHorizontal="5dp"
     android:background="?attr/selectableItemBackground"
@@ -9,8 +9,8 @@
 
     <ImageView
         android:id="@+id/ivCardThumb"
-        android:layout_width="142dp"
-        android:layout_height="142dp"
+        android:layout_width="154dp"
+        android:layout_height="154dp"
         android:scaleType="centerCrop" />
 
     <TextView
