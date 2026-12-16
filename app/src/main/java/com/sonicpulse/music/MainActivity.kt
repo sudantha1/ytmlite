@@ -95,6 +95,7 @@ class MainActivity : AppCompatActivity() {
     private var favoriteUrls: Set<String> = emptySet()
     private var progressJob: Job? = null
     private var isUserSeeking = false
+    private var lastPlaybackError: String? = null
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
