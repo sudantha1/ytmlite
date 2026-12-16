@@ -55,7 +55,29 @@ jobs:
           profile: pixel6
           disable-animations: true
           emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
-          script: ./gradlew :benchmark:connectedBenchmarkAndroidTest --no-daemon
+          script: |
+            set +e
+            ./gradlew :benchmark:connectedBenchmarkAndroidTest --no-daemon > bench.log 2>&1
+            status=$?
+            if [ $status -ne 0 ]; then
+              python3 - <<'PYEOF'
+            import os
+            path = 'bench.log'
+            lines = open(path, errors='replace').read().splitlines() if os.path.exists(path) else ['bench.log missing']
+            tail = lines[-60:]
+            msg = '\n'.join(tail)
+            if len(msg) > 6000:
+                msg = '...(truncated)...\n' + msg[-6000:]
+            esc = msg.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+            print(f"::error title=Macrobenchmark failed::{esc}")
+            summary = os.environ.get('GITHUB_STEP_SUMMARY')
+            if summary:
+                with open(summary, 'a') as f:
+                    f.write('### Macrobenchmark failed\n\n```\n' + msg + '\n```\n')
+            PYEOF
+              exit $status
+            fi
+            tail -n 40 bench.log
 
       - name: Upload benchmark results (frame timing + startup)
         if: always()
@@ -63,6 +85,7 @@ jobs:
         with:
           name: macrobenchmark-results
           path: |
+            bench.log
             benchmark/build/outputs/**
             benchmark/build/reports/**
           if-no-files-found: warn
