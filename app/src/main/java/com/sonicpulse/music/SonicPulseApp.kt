@@ -42,7 +42,7 @@ class SonicPulseApp : Application(), ImageLoaderFactory {
                 StrictMode.VmPolicy.Builder()
                     .detectLeakedClosableObjects()
                     .detectActivityLeaks()
-                    .detectLeakedRegistrationListeners()
+                    .detectFileUriExposure()
                     .penaltyLog()
                     .build()
             )
