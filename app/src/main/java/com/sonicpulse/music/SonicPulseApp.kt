@@ -32,6 +32,8 @@ class SonicPulseApp : Application(), ImageLoaderFactory {
             StrictMode.setThreadPolicy(
                 StrictMode.ThreadPolicy.Builder()
                     .detectNetwork()
+                    .detectDiskReads()
+                    .detectDiskWrites()
                     .detectCustomSlowCalls()
                     .penaltyLog()
                     .build()
@@ -40,6 +42,7 @@ class SonicPulseApp : Application(), ImageLoaderFactory {
                 StrictMode.VmPolicy.Builder()
                     .detectLeakedClosableObjects()
                     .detectActivityLeaks()
+                    .detectLeakedRegistrationListeners()
                     .penaltyLog()
                     .build()
             )

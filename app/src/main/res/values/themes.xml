@@ -7,7 +7,10 @@
     <color name="surface_elevated">#242424</color>
     <color name="surface_pill">#272727</color>
     <color name="surface_glass">#CC202020</color>
+    <color name="surface_card">#1A1A1A</color>
     <color name="glass_stroke">#28FFFFFF</color>
+    <color name="glass_fill">#14FFFFFF</color>
+    <color name="glass_fill_high">#24FFFFFF</color>
     <color name="nav_indicator">#333333</color>
     <color name="accent_pulse">#FFFFFF</color>
     <color name="accent_on_pill">#080808</color>
@@ -18,17 +21,66 @@
     <color name="text_muted">#808080</color>
     <color name="divider_dark">#2A2A2A</color>
 
+    <!-- Material 3 color roles (dark scheme) -->
+    <color name="m3_primary">#FFFFFF</color>
+    <color name="m3_on_primary">#080808</color>
+    <color name="m3_primary_container">#3A3A3A</color>
+    <color name="m3_on_primary_container">#FFFFFF</color>
+    <color name="m3_surface">#101010</color>
+    <color name="m3_surface_variant">#1C1C1C</color>
+    <color name="m3_on_surface">#FFFFFF</color>
+    <color name="m3_on_surface_variant">#B3B3B3</color>
+    <color name="m3_surface_container_low">#141414</color>
+    <color name="m3_surface_container_high">#242424</color>
+    <color name="m3_outline">#5E5E5E</color>
+    <color name="m3_outline_variant">#3A3A3A</color>
+
     <style name="Theme.SonicPulse" parent="Theme.Material3.Dark.NoActionBar">
-        <item name="colorPrimary">@color/accent_pulse</item>
-        <item name="colorOnPrimary">@color/accent_on_pill</item>
+        <item name="colorPrimary">@color/m3_primary</item>
+        <item name="colorOnPrimary">@color/m3_on_primary</item>
+        <item name="colorPrimaryContainer">@color/m3_primary_container</item>
+        <item name="colorOnPrimaryContainer">@color/m3_on_primary_container</item>
         <item name="colorSecondary">@color/accent_pulse</item>
-        <item name="colorSurface">@color/surface_dark</item>
-        <item name="colorSurfaceContainer">@color/surface_dark</item>
+        <item name="colorOnSecondary">@color/accent_on_pill</item>
         <item name="colorSecondaryContainer">@color/nav_indicator</item>
         <item name="colorOnSecondaryContainer">@color/text_primary</item>
+        <item name="colorTertiary">@color/accent_heart</item>
+        <item name="colorSurface">@color/m3_surface</item>
+        <item name="colorSurfaceVariant">@color/m3_surface_variant</item>
+        <item name="colorOnSurface">@color/m3_on_surface</item>
+        <item name="colorOnSurfaceVariant">@color/m3_on_surface_variant</item>
+        <item name="colorSurfaceContainer">@color/surface_dark</item>
+        <item name="colorSurfaceContainerLow">@color/m3_surface_container_low</item>
+        <item name="colorSurfaceContainerHigh">@color/m3_surface_container_high</item>
+        <item name="colorSurfaceContainerHighest">@color/surface_elevated</item>
+        <item name="colorOutline">@color/m3_outline</item>
+        <item name="colorOutlineVariant">@color/m3_outline_variant</item>
+        <item name="android:colorBackground">@color/bg_dark</item>
         <item name="android:windowBackground">@color/bg_dark</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="bottomSheetDialogTheme">@style/Theme.SonicPulse.BottomSheet</item>
+    </style>
+
+    <style name="Theme.SonicPulse.BottomSheet" parent="ThemeOverlay.Material3.BottomSheetDialog">
+        <item name="bottomSheetStyle">@style/Widget.SonicPulse.BottomSheet</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+    </style>
+
+    <style name="Widget.SonicPulse.BottomSheet" parent="Widget.Material3.BottomSheet.Modal">
+        <item name="backgroundTint">@color/surface_dark</item>
+        <item name="shapeAppearance">@style/ShapeAppearance.SonicPulse.BottomSheet</item>
+    </style>
+
+    <style name="ShapeAppearance.SonicPulse.BottomSheet" parent="ShapeAppearance.Material3.BottomSheet">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSizeTopLeft">28dp</item>
+        <item name="cornerSizeTopRight">28dp</item>
+        <item name="cornerSizeBottomLeft">0dp</item>
+        <item name="cornerSizeBottomRight">0dp</item>
     </style>
 
     <style name="Theme.SonicPulse.Starting" parent="Theme.SplashScreen">

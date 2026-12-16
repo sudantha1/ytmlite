@@ -28,7 +28,7 @@
         android:maxLines="2"
         android:paddingHorizontal="6dp"
         android:paddingBottom="6dp"
-        android:textColor="#FFFFFF"
+        android:textColor="@color/text_primary"
         android:textSize="11sp"
         android:textStyle="bold" />
 </FrameLayout>

@@ -1,24 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:layout_width="154dp"
+    android:layout_width="wrap_content"
     android:layout_height="wrap_content"
     android:layout_marginHorizontal="5dp"
-    android:background="?attr/selectableItemBackground"
+    android:background="@drawable/bg_glass_card"
     android:orientation="vertical"
-    android:paddingBottom="4dp">
+    android:padding="7dp"
+    android:paddingBottom="10dp">
 
     <ImageView
         android:id="@+id/ivCardThumb"
-        android:layout_width="154dp"
-        android:layout_height="154dp"
+        android:layout_width="148dp"
+        android:layout_height="148dp"
         android:scaleType="centerCrop" />
 
     <TextView
         android:id="@+id/tvCardTitle"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="7dp"
+        android:layout_marginTop="8dp"
+        android:layout_marginHorizontal="2dp"
         android:ellipsize="end"
+        android:letterSpacing="-0.01"
         android:maxLines="2"
         android:textColor="@color/text_primary"
         android:textSize="13sp"
@@ -29,6 +32,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="2dp"
+        android:layout_marginHorizontal="2dp"
         android:ellipsize="end"
         android:maxLines="1"
         android:textColor="@color/text_secondary"

@@ -44,9 +44,10 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
+                    android:letterSpacing="-0.03"
                     android:text="Home"
                     android:textColor="@color/text_primary"
-                    android:textSize="26sp"
+                    android:textSize="28sp"
                     android:textStyle="bold" />
 
                 <ImageButton
@@ -217,7 +218,9 @@
                     android:layout_height="0dp"
                     android:layout_weight="1"
                     android:clipToPadding="false"
-                    android:paddingBottom="14dp" />
+                    android:paddingHorizontal="8dp"
+                    android:paddingBottom="14dp"
+                    android:paddingTop="4dp" />
             </LinearLayout>
 
             <TextView
@@ -236,6 +239,8 @@
                 android:layout_height="0dp"
                 android:layout_weight="1"
                 android:clipToPadding="false"
+                android:paddingHorizontal="8dp"
+                android:paddingTop="4dp"
                 android:paddingBottom="14dp"
                 android:visibility="gone" />
         </LinearLayout>
@@ -266,9 +271,10 @@
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
+                        android:letterSpacing="-0.03"
                         android:text="Library"
                         android:textColor="@color/text_primary"
-                        android:textSize="26sp"
+                        android:textSize="28sp"
                         android:textStyle="bold" />
 
                     <TextView
@@ -568,12 +574,13 @@
             app:tint="@color/text_primary" />
     </LinearLayout>
 
-    <!-- Material 3 Dark Bottom Navigation Bar -->
+    <!-- Frosted Glass Material 3 Bottom Navigation Bar -->
     <com.google.android.material.bottomnavigation.BottomNavigationView
         android:id="@+id/bottomNav"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:background="@color/surface_dark"
+        android:background="@drawable/bg_glass_nav"
+        android:elevation="10dp"
         app:itemActiveIndicatorStyle="@style/SonicPulse.BottomNav.Indicator"
         app:itemIconTint="@color/nav_item_tint"
         app:itemTextColor="@color/nav_item_tint"

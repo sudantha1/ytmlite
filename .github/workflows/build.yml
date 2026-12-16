@@ -3,6 +3,7 @@ name: Build SonicPulse APK
 on:
   push:
     branches: [ main, master, 'arena/**' ]
+    tags: [ 'v*' ]
   pull_request:
   workflow_dispatch:
 
@@ -12,6 +13,8 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # Needed only to attach APKs to tag releases
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -37,7 +40,9 @@ jobs:
             echo "No release keystore configured; building an unsigned APK."
           fi
 
-      - name: Build optimized release APK
+      # R8 / ProGuard minified + resource-shrunk release build with the
+      # baseline profile from app/src/main/baseline-prof.txt compiled in.
+      - name: Build optimized release APK (R8 / ProGuard)
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
@@ -47,6 +52,14 @@ jobs:
       - name: Name APK
         run: cp app/build/outputs/apk/release/app-release.apk "SonicPulse-v1.0.${{ github.run_number }}.apk"
 
+      - name: Verify baseline profile is packaged in APK
+        run: |
+          if unzip -l "SonicPulse-v1.0.${{ github.run_number }}.apk" | grep -q "assets/dexopt/baseline.prof"; then
+            echo "OK: baseline.prof (Baseline Profile) is packaged into the APK."
+          else
+            echo "::warning::assets/dexopt/baseline.prof not found in the APK"
+          fi
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
@@ -54,3 +67,20 @@ jobs:
           path: SonicPulse-v1.0.${{ github.run_number }}.apk
           if-no-files-found: error
           retention-days: 14
+
+      - name: Upload R8 mapping (crash de-obfuscation)
+        uses: actions/upload-artifact@v4
+        with:
+          name: SonicPulse-mapping-v1.0.${{ github.run_number }}
+          path: app/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Attach APK to GitHub Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "SonicPulse-v1.0.${{ github.run_number }}.apk" \
+            --title "SonicPulse $GITHUB_REF_NAME" --generate-notes \
+          || gh release upload "$GITHUB_REF_NAME" "SonicPulse-v1.0.${{ github.run_number }}.apk" --clobber

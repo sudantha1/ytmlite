@@ -6,7 +6,7 @@
     android:layout_height="match_parent"
     android:background="@color/bg_dark"
     android:orientation="vertical"
-    android:paddingHorizontal="22dp"
+    android:paddingHorizontal="20dp"
     android:paddingTop="12dp"
     android:paddingBottom="18dp">
 
@@ -32,9 +32,10 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:gravity="center"
-            android:text="Now Playing"
+            android:letterSpacing="0.08"
+            android:text="NOW PLAYING"
             android:textColor="@color/text_secondary"
-            android:textSize="13sp"
+            android:textSize="12sp"
             android:textStyle="bold" />
 
         <TextView
@@ -58,21 +59,30 @@
             app:tint="@color/text_primary" />
     </LinearLayout>
 
-    <!-- Large Rounded-Square Album Art -->
+    <!-- Large Album Artwork inside a frosted glass frame -->
     <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
         android:paddingVertical="14dp">
 
-        <ImageView
-            android:id="@+id/ivNowArtwork"
+        <FrameLayout
+            android:id="@+id/artGlassFrame"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:layout_gravity="center"
-            android:layout_marginHorizontal="2dp"
-            android:elevation="8dp"
-            android:scaleType="centerCrop" />
+            android:layout_marginHorizontal="4dp"
+            android:background="@drawable/bg_artwork_frame"
+            android:elevation="10dp"
+            android:padding="8dp">
+
+            <ImageView
+                android:id="@+id/ivNowArtwork"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:layout_gravity="center"
+                android:layout_margin="2dp"
+                android:scaleType="centerCrop" />
+        </FrameLayout>
 
         <ProgressBar
             android:id="@+id/pbNowBuffering"
@@ -89,6 +99,7 @@
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:orientation="horizontal"
+        android:paddingTop="4dp"
         android:paddingBottom="14dp">
 
         <LinearLayout
@@ -103,9 +114,10 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
+                android:letterSpacing="-0.02"
                 android:maxLines="1"
                 android:textColor="@color/text_primary"
-                android:textSize="22sp"
+                android:textSize="24sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -156,7 +168,7 @@
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginBottom="20dp"
+        android:layout_marginBottom="18dp"
         android:paddingHorizontal="4dp"
         android:orientation="horizontal">
 
@@ -165,6 +177,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:fontFamily="sans-serif-medium"
             android:text="0:00"
             android:textColor="@color/text_secondary"
             android:textSize="12sp" />
@@ -173,6 +186,7 @@
             android:id="@+id/tvNowTotalTime"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:fontFamily="sans-serif-medium"
             android:text="0:00"
             android:textColor="@color/text_secondary"
             android:textSize="12sp" />
@@ -182,7 +196,7 @@
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginBottom="26dp"
+        android:layout_marginBottom="24dp"
         android:gravity="center"
         android:orientation="horizontal">
 

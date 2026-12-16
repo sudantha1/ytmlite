@@ -744,7 +744,7 @@ class NowPlayingActivity : AppCompatActivity() {
                 val item = queueItems[position]
                 val isCurrent = position == c.currentMediaItemIndex
                 holder.itemView.setBackgroundResource(
-                    if (isCurrent) R.drawable.bg_queue_current else android.R.drawable.list_selector_background
+                    if (isCurrent) R.drawable.bg_queue_current else R.drawable.bg_queue_row
                 )
                 holder.tvCurrentBadge.visibility = if (isCurrent) View.VISIBLE else View.GONE
                 holder.tvTitle.text = item.mediaMetadata.title ?: ""
