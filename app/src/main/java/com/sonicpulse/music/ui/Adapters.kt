@@ -431,7 +431,7 @@ class HomeFeedAdapter(
             boundKey = key
 
             val pages = songs.chunked(9)
-            viewPager.adapter = SpeedDialPagerAdapter(pages, songs, onSongClick)
+            viewPager.adapter = SpeedDialPagerAdapter(pages, onSongClick)
             pageCallback?.let { viewPager.unregisterOnPageChangeCallback(it) }
 
             renderDots(pages.size, 0)
@@ -480,7 +480,6 @@ class HomeFeedAdapter(
 
     private class SpeedDialPagerAdapter(
         private val pages: List<List<SongItem>>,
-        private val allSongs: List<SongItem>,
         private val onSongClick: (List<SongItem>, Int) -> Unit
     ) : RecyclerView.Adapter<SpeedDialPagerAdapter.PageVH>() {
 
@@ -528,8 +527,10 @@ class HomeFeedAdapter(
                         tile.setOnClickListener {
                             // Pages are contiguous slices of allSongs; resolve by the tile's stable queue
                             // position rather than videoId (duplicate tracks can appear in a feed).
-                            val globalIdx = position * 9 + itemIdx
-                            if (globalIdx in allSongs.indices) onSongClick(allSongs, globalIdx)
+                            // A Home quick-pick is a single selected track, not a playlist
+                            // position. Pass that exact item to playback so feed pagination,
+                            // duplicate IDs, or a recycled page cannot shift the selection.
+                            onSongClick(listOf(song), 0)
                         }
                     } else {
                         tile.visibility = View.INVISIBLE
@@ -546,7 +547,7 @@ class HomeFeedAdapter(
     }
 
     private sealed class CarouselItem {
-        data class Song(val song: SongItem, val allSongs: List<SongItem>, val idx: Int) : CarouselItem()
+        data class Song(val song: SongItem, val idx: Int) : CarouselItem()
         data class Card(val card: BrowseCardItem) : CarouselItem()
     }
 
@@ -574,7 +575,7 @@ class HomeFeedAdapter(
             tvTitle.text = section.title
             val items = ArrayList<CarouselItem>(section.songs.size + section.cards.size)
             section.songs.forEachIndexed { idx, song ->
-                items.add(CarouselItem.Song(song, section.songs, idx))
+                items.add(CarouselItem.Song(song, idx))
             }
             section.cards.forEach { card ->
                 items.add(CarouselItem.Card(card))
@@ -590,22 +591,18 @@ class HomeFeedAdapter(
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): CardVH {
             val view = LayoutInflater.from(parent.context).inflate(R.layout.item_carousel_card, parent, false)
-            return CardVH(view) { pos ->
-                when (val item = currentList.getOrNull(pos)) {
-                    is CarouselItem.Song -> {
-                        // Use the immutable queue snapshot and source index captured when this
-                        // section was bound. Rebuilding from currentList can mismatch rows after
-                        // a continuation page updates a nested ListAdapter during a click.
-                        if (item.idx in item.allSongs.indices) onSongClick(item.allSongs, item.idx)
-                    }
-                    is CarouselItem.Card -> onCollectionClick(item.card)
-                    null -> Unit
-                }
-            }
+            return CardVH(view)
         }
 
         override fun onBindViewHolder(holder: CardVH, position: Int) {
-            when (val item = getItem(position)) {
+            val item = getItem(position)
+            holder.itemView.setOnClickListener {
+                when (item) {
+                    is CarouselItem.Song -> onSongClick(listOf(item.song), 0)
+                    is CarouselItem.Card -> onCollectionClick(item.card)
+                }
+            }
+            when (item) {
                 is CarouselItem.Song -> {
                     holder.tvTitle.text = item.song.title
                     holder.tvSubtitle.text = item.song.artist
@@ -642,17 +639,10 @@ class HomeFeedAdapter(
             }
         }
 
-        class CardVH(itemView: View, onClick: (Int) -> Unit) : RecyclerView.ViewHolder(itemView) {
+        class CardVH(itemView: View) : RecyclerView.ViewHolder(itemView) {
             val ivThumb: ImageView = itemView.findViewById(R.id.ivCardThumb)
             val tvTitle: TextView = itemView.findViewById(R.id.tvCardTitle)
             val tvSubtitle: TextView = itemView.findViewById(R.id.tvCardSubtitle)
-
-            init {
-                itemView.setOnClickListener {
-                    val pos = bindingAdapterPosition
-                    if (pos != RecyclerView.NO_POSITION) onClick(pos)
-                }
-            }
         }
 
         companion object {
