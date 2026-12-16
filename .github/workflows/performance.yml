@@ -3,10 +3,18 @@ name: Macrobenchmark & Frame Timing
 # Runs the Macrobenchmark suite (cold startup + Home/Library scroll jank at
 # 60/120fps frame timing) on an Android emulator, using the non-debuggable
 # `benchmark` build type (release + R8 + profileable + Baseline Profile).
-# Trigger manually from the Actions tab or let the weekly schedule track
-# performance regressions.
+# Triggers on pushes that touch playback/UI/benchmark code, manually from the
+# Actions tab, or via the weekly schedule to track performance regressions.
 on:
   workflow_dispatch:
+  push:
+    branches: [ main, master, 'arena/**' ]
+    paths:
+      - 'app/src/main/**'
+      - 'app/build.gradle.kts'
+      - 'benchmark/**'
+      - 'gradle/**'
+      - '.github/workflows/performance.yml'
   schedule:
     - cron: '0 3 * * 1'
 
