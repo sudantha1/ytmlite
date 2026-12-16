@@ -5,14 +5,14 @@
     android:background="?attr/selectableItemBackground"
     android:gravity="center_vertical"
     android:orientation="horizontal"
-    android:paddingHorizontal="16dp"
+    android:paddingStart="16dp"
+    android:paddingEnd="8dp"
     android:paddingVertical="10dp">
 
     <ImageView
         android:id="@+id/ivThumb"
         android:layout_width="52dp"
         android:layout_height="52dp"
-        android:background="@color/surface_dark"
         android:scaleType="centerCrop" />
 
     <LinearLayout
@@ -42,5 +42,15 @@
             android:textColor="#9AA0A6"
             android:textSize="13sp" />
     </LinearLayout>
+
+    <ImageButton
+        android:id="@+id/btnFav"
+        android:layout_width="42dp"
+        android:layout_height="42dp"
+        android:background="?attr/selectableItemBackgroundBorderless"
+        android:contentDescription="Favorite"
+        android:padding="10dp"
+        android:scaleType="centerInside"
+        android:src="@drawable/ic_heart_outline" />
 
 </LinearLayout>
