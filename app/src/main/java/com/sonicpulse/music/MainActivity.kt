@@ -1545,14 +1545,13 @@ class MainActivity : AppCompatActivity() {
             miniPlayer.animate().alpha(1f).translationY(0f).setDuration(220).start()
         }
         progressBar.visibility = View.VISIBLE
+        // Clear any previous queue's pending radio continuation before installing this queue.
+        // The service also invalidates it on MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED.
+        controller.sendCustomCommand(PlaybackService.CMD_RESET_RADIO_STATE, Bundle.EMPTY)
         controller.setMediaItems(mediaItems, queueStartIndex, 0L)
         controller.prepare()
         controller.play()
         syncMiniPlayerMetadata()
-        controller.sendCustomCommand(PlaybackService.CMD_RESET_RADIO_STATE, Bundle.EMPTY)
-        if (songs.size <= 8) {
-            controller.sendCustomCommand(PlaybackService.CMD_LOAD_MORE_QUEUE, Bundle.EMPTY)
-        }
     }
 
     private fun syncMiniPlayerWithController() {

@@ -65,9 +65,19 @@ class PlaybackService : MediaSessionService() {
     private var stallWatchdogJob: Job? = null
     private var watchtimeJob: Job? = null
     private var reportedStartVideoId: String? = null
-    private var radioContinuation: String? = null
-    private var isLoadingRadio = false
+    @Volatile private var radioContinuation: String? = null
+    @Volatile private var isLoadingRadio = false
+    @Volatile private var radioGeneration = 0L
     private var radioLoadJob: Job? = null
+
+    /** Invalidate in-flight recommendations whenever the user replaces the queue. */
+    private fun resetRadioQueueState() {
+        radioGeneration++
+        radioContinuation = null
+        isLoadingRadio = false
+        radioLoadJob?.cancel()
+        radioLoadJob = null
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -136,6 +146,11 @@ class PlaybackService : MediaSessionService() {
 
         player.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                // setMediaItems() replaces a queue before the UI's follow-up custom command
+                // is necessarily delivered. Invalidate old radio fetches at the player event.
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) {
+                    resetRadioQueueState()
+                }
                 reportedStartVideoId = null
                 watchtimeJob?.cancel()
                 mediaItem?.let { recordHistory(it) }
@@ -270,11 +285,7 @@ class PlaybackService : MediaSessionService() {
                         refreshNotificationButtons()
                     }
 
-                    ACTION_RESET_RADIO_STATE -> {
-                        radioContinuation = null
-                        radioLoadJob?.cancel()
-                        isLoadingRadio = false
-                    }
+                    ACTION_RESET_RADIO_STATE -> resetRadioQueueState()
 
                     ACTION_LOAD_MORE_QUEUE -> {
                         ensureInfiniteQueueIfNeeded(force = true)
@@ -600,6 +611,7 @@ class PlaybackService : MediaSessionService() {
             existingIds.add(SongItem.extractVideoId(player.getMediaItemAt(i).mediaId))
         }
         val tokenSnapshot = radioContinuation
+        val generationSnapshot = radioGeneration
 
         isLoadingRadio = true
         radioLoadJob = serviceScope.launch {
@@ -615,12 +627,15 @@ class PlaybackService : MediaSessionService() {
                         SonicPulseEngine.getRadioQueue(videoId = seedVideoId)
                     }.getOrNull()
                 }
-                if (page != null) {
+                // A cancelled request may finish its network call despite cancellation. Never
+                // let recommendations for the previous queue leak into the newly selected queue.
+                if (page != null && generationSnapshot == radioGeneration) {
                     radioContinuation = page.continuation
                     val freshSongs = page.songs.filter { it.videoId !in existingIds }
                     if (freshSongs.isNotEmpty()) {
                         val mediaItems = freshSongs.map(::songToMediaItem)
                         withContext(Dispatchers.Main) {
+                            if (generationSnapshot != radioGeneration) return@withContext
                             val wasEnded = player.playbackState == Player.STATE_ENDED
                             val startInsertIdx = player.mediaItemCount
                             player.addMediaItems(mediaItems)
@@ -633,7 +648,7 @@ class PlaybackService : MediaSessionService() {
                     }
                 }
             } finally {
-                isLoadingRadio = false
+                if (generationSnapshot == radioGeneration) isLoadingRadio = false
             }
         }
     }
