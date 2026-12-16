@@ -491,21 +491,81 @@ class NowPlayingActivity : AppCompatActivity() {
     }
 
     private fun showSongOptions() {
-        val options = arrayOf("Song details", "Start radio", "Add to playlist", "Share", "Sleep timer", "Up next")
-        AlertDialog.Builder(this)
-            .setTitle(tvTitle.text)
-            .setItems(options) { _, which ->
-                when (which) {
-                    0 -> showSongDetails()
-                    1 -> startRadioFromCurrentSong()
-                    2 -> showAddToPlaylist()
-                    3 -> btnShare.performClick()
-                    4 -> showSleepTimerDialog()
-                    5 -> showQueueBottomSheet()
+        val actions = listOf(
+            "Song details" to R.drawable.ic_lyrics,
+            "Start radio" to R.drawable.ic_trending,
+            "Add to playlist" to R.drawable.ic_add,
+            "Share" to R.drawable.ic_share,
+            "Sleep timer" to R.drawable.ic_timer,
+            "Up next" to R.drawable.ic_queue
+        )
+        val sheet = BottomSheetDialog(this)
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(12), dp(22), dp(24))
+            setBackgroundColor(ContextCompat.getColor(this@NowPlayingActivity, R.color.surface_dark))
+        }
+        val handle = View(this).apply {
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = dp(3).toFloat()
+                setColor(ContextCompat.getColor(this@NowPlayingActivity, R.color.text_muted))
+            }
+        }
+        content.addView(handle, LinearLayout.LayoutParams(dp(36), dp(4)).apply {
+            gravity = Gravity.CENTER
+            bottomMargin = dp(16)
+        })
+        content.addView(TextView(this).apply {
+            text = tvTitle.text.ifBlank { "Now playing" }
+            textSize = 20f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(ContextCompat.getColor(this@NowPlayingActivity, R.color.text_primary))
+            setPadding(0, 0, 0, dp(10))
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        })
+        actions.forEachIndexed { index, (label, icon) ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                isClickable = true
+                isFocusable = true
+                background = android.util.TypedValue().let { value ->
+                    theme.resolveAttribute(android.R.attr.selectableItemBackground, value, true)
+                    getDrawable(value.resourceId)
+                }
+                setPadding(dp(10), 0, dp(10), 0)
+                setOnClickListener {
+                    sheet.dismiss()
+                    when (index) {
+                        0 -> showSongDetails()
+                        1 -> startRadioFromCurrentSong()
+                        2 -> showAddToPlaylist()
+                        3 -> btnShare.performClick()
+                        4 -> showSleepTimerDialog()
+                        5 -> showQueueBottomSheet()
+                    }
                 }
             }
-            .show()
+            val image = ImageView(this).apply {
+                setImageResource(icon)
+                ImageViewCompat.setImageTintList(this, ColorStateList.valueOf(ContextCompat.getColor(this@NowPlayingActivity, R.color.text_secondary)))
+                contentDescription = null
+            }
+            row.addView(image, LinearLayout.LayoutParams(dp(24), dp(24)))
+            row.addView(TextView(this).apply {
+                text = label
+                textSize = 16f
+                setTextColor(ContextCompat.getColor(this@NowPlayingActivity, R.color.text_primary))
+                setPadding(dp(18), 0, 0, 0)
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+            content.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(54)))
+        }
+        sheet.setContentView(content)
+        sheet.show()
     }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private fun currentSong(): SongItem? {
         val item = mediaController?.currentMediaItem ?: return null
@@ -661,35 +721,45 @@ class NowPlayingActivity : AppCompatActivity() {
         }
         panel.addView(stopWhenDone)
 
-        val dialog = AlertDialog.Builder(this)
-            .setView(panel)
-            .setNegativeButton("Cancel", null)
-            .setNeutralButton("Reset", null)
-            .setPositiveButton("Start", null)
-            .create()
-        dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-                SleepTimerManager.cancel()
-                Toast.makeText(this, "Sleep timer reset", Toast.LENGTH_SHORT).show()
-                dialog.dismiss()
-            }
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                if (endOfSong.isChecked) {
-                    SleepTimerManager.startAtEndOfSong(stopWhenDone.isChecked)
-                    Toast.makeText(this, "Timer will stop after this song", Toast.LENGTH_SHORT).show()
-                    dialog.dismiss()
-                } else {
-                    val total = hours.value * 60 + mins.value
-                    if (total > 0) {
-                        SleepTimerManager.start(total, stopWhenDone.isChecked)
-                        Toast.makeText(this, "Sleep timer set", Toast.LENGTH_SHORT).show()
-                        dialog.dismiss()
-                    } else {
-                        Toast.makeText(this, "Choose a timer duration", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
+        val dialog = BottomSheetDialog(this)
+        panel.setPadding(dp(24), dp(16), dp(24), dp(18))
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
+        fun timerAction(label: String, emphasis: Boolean = false, onClick: () -> Unit) = TextView(this).apply {
+            text = label
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(ContextCompat.getColor(this@NowPlayingActivity, if (emphasis) R.color.accent_pulse else R.color.text_secondary))
+            isClickable = true
+            isFocusable = true
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            setOnClickListener { onClick() }
+        }
+        actions.addView(timerAction("Reset") {
+            SleepTimerManager.cancel()
+            Toast.makeText(this, "Sleep timer reset", Toast.LENGTH_SHORT).show()
+            dialog.dismiss()
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        actions.addView(timerAction("Cancel") { dialog.dismiss() }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        actions.addView(timerAction("Start", true) {
+            if (endOfSong.isChecked) {
+                SleepTimerManager.startAtEndOfSong(stopWhenDone.isChecked)
+                Toast.makeText(this, "Timer will stop after this song", Toast.LENGTH_SHORT).show()
+                dialog.dismiss()
+            } else {
+                val total = hours.value * 60 + mins.value
+                if (total > 0) {
+                    SleepTimerManager.start(total, stopWhenDone.isChecked)
+                    Toast.makeText(this, "Sleep timer set", Toast.LENGTH_SHORT).show()
+                    dialog.dismiss()
+                } else Toast.makeText(this, "Choose a timer duration", Toast.LENGTH_SHORT).show()
+            }
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        panel.addView(actions)
+        dialog.setContentView(panel)
         dialog.show()
     }
 
