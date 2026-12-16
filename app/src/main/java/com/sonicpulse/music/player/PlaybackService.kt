@@ -6,25 +6,35 @@ import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.sonicpulse.music.MainActivity
+import com.sonicpulse.music.data.LibraryDatabase
+import com.sonicpulse.music.data.SongItem
 import com.sonicpulse.music.data.YouTubeMusicEngine
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import java.io.IOException
 
 @OptIn(UnstableApi::class)
 class PlaybackService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
         super.onCreate()
@@ -48,6 +58,11 @@ class PlaybackService : MediaSessionService() {
             }
         }
 
+        val cacheDataSourceFactory = CacheDataSource.Factory()
+            .setCache(AudioCache.get(applicationContext))
+            .setUpstreamDataSourceFactory(resolvingFactory)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(20_000, 50_000, 1_500, 3_000)
             .build()
@@ -58,7 +73,7 @@ class PlaybackService : MediaSessionService() {
             .build()
 
         val player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(resolvingFactory))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(cacheDataSourceFactory))
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
@@ -79,6 +94,10 @@ class PlaybackService : MediaSessionService() {
             .build()
 
         player.addListener(object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                mediaItem?.let { recordHistory(it) }
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 player.currentMediaItem?.mediaId?.let {
                     YouTubeMusicEngine.invalidateCache(it)
@@ -99,6 +118,24 @@ class PlaybackService : MediaSessionService() {
             .build()
     }
 
+    private fun recordHistory(mediaItem: MediaItem) {
+        val url = mediaItem.mediaId
+        if (url.isBlank()) return
+        val metadata = mediaItem.mediaMetadata
+        val song = SongItem(
+            title = metadata.title?.toString().orEmpty(),
+            artist = metadata.artist?.toString().orEmpty(),
+            url = url,
+            thumbnailUrl = metadata.artworkUri?.toString(),
+            durationSec = metadata.extras?.getLong("durationSec", 0L) ?: 0L
+        )
+        serviceScope.launch {
+            runCatching {
+                LibraryDatabase.get(applicationContext).addToHistory(song)
+            }
+        }
+    }
+
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
         return mediaSession
     }
@@ -113,6 +150,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        serviceScope.cancel()
         mediaSession?.run {
             player.release()
             release()
