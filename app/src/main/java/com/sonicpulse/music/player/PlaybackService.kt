@@ -42,18 +42,21 @@ class PlaybackService : MediaSessionService() {
         super.onCreate()
         AccountPrefs.init(applicationContext)
 
-        val okHttpFactory = OkHttpDataSource.Factory(NetworkClient.httpClient)
-            .setUserAgent(NetworkClient.USER_AGENT)
+        // Do NOT hardcode a single User-Agent here; ResolvingDataSource supplies the exact matching UA per client
+        val okHttpFactory = OkHttpDataSource.Factory(NetworkClient.baseClient)
 
         val resolvingFactory = ResolvingDataSource.Factory(okHttpFactory) { dataSpec ->
             val rawUrl = dataSpec.uri.toString()
             if (rawUrl.contains("youtube.com") || rawUrl.contains("youtu.be")) {
-                val streamUrl = try {
-                    YouTubeMusicEngine.getAudioStreamUrlBlocking(rawUrl)
+                val resolved = try {
+                    YouTubeMusicEngine.getAudioStreamBlocking(rawUrl)
                 } catch (e: Exception) {
-                    throw IOException("Failed to resolve audio stream: ${e.message}", e)
+                    throw IOException(e.message ?: "Failed to resolve audio stream", e)
                 }
-                dataSpec.withUri(Uri.parse(streamUrl))
+                dataSpec.buildUpon()
+                    .setUri(Uri.parse(resolved.url))
+                    .setHttpRequestHeaders(mapOf("User-Agent" to resolved.userAgent))
+                    .build()
             } else {
                 dataSpec
             }
