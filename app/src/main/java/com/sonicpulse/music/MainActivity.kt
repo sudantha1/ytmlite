@@ -465,7 +465,6 @@ class MainActivity : AppCompatActivity() {
         rvHomeFeed.layoutManager = homeLm
         rvHomeFeed.adapter = homeFeedAdapter
         rvHomeFeed.itemAnimator = null // Zero jank on fast fling / pagination append
-        rvHomeFeed.setHasFixedSize(true) // Feed height is fixed to the viewport; skip relayouts
         rvHomeFeed.setItemViewCacheSize(6)
         rvHomeFeed.setRecycledViewPool(
             RecyclerView.RecycledViewPool().apply { setMaxRecycledViews(0, 12) }
@@ -537,13 +536,11 @@ class MainActivity : AppCompatActivity() {
         rvSearchResults.layoutManager = LinearLayoutManager(this)
         rvSearchResults.adapter = searchResultAdapter
         rvSearchResults.itemAnimator = null // DiffUtil updates land without rebind animations
-        rvSearchResults.setHasFixedSize(true)
         rvSearchResults.setRecycledViewPool(
             RecyclerView.RecycledViewPool().apply { setMaxRecycledViews(0, 10) }
         )
 
         rvRecentSearches.itemAnimator = null
-        rvRecentSearches.setHasFixedSize(true)
 
         libraryFilterAdapter = ChipAdapter { idx ->
             val filter = LibraryFilter.entries.getOrNull(idx) ?: return@ChipAdapter
@@ -574,7 +571,6 @@ class MainActivity : AppCompatActivity() {
         rvLibrary.layoutManager = libraryGridLayoutManager
         rvLibrary.adapter = libraryAdapter
         rvLibrary.itemAnimator = null // Grid/list toggle + sort rebinds stay jank-free
-        rvLibrary.setHasFixedSize(true)
         rvLibrary.setItemViewCacheSize(8)
     }
 
