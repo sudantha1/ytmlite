@@ -1513,6 +1513,10 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Player starting...", Toast.LENGTH_SHORT).show()
             return
         }
+        if (songs.isEmpty()) return
+        // Callers normally pass a valid row index; guard stale adapter clicks after a
+        // feed refresh so the player cannot silently start a different track.
+        val queueStartIndex = startIndex.coerceIn(songs.indices)
         lastPlaybackError = null
         val mediaItems = songs.map { item ->
             val extras = Bundle().apply {
@@ -1541,7 +1545,7 @@ class MainActivity : AppCompatActivity() {
             miniPlayer.animate().alpha(1f).translationY(0f).setDuration(220).start()
         }
         progressBar.visibility = View.VISIBLE
-        controller.setMediaItems(mediaItems, startIndex, 0L)
+        controller.setMediaItems(mediaItems, queueStartIndex, 0L)
         controller.prepare()
         controller.play()
         syncMiniPlayerMetadata()

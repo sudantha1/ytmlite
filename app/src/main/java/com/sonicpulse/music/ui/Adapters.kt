@@ -526,8 +526,10 @@ class HomeFeedAdapter(
                             error(R.drawable.bg_rounded)
                         }
                         tile.setOnClickListener {
-                            val globalIdx = allSongs.indexOfFirst { it.videoId == song.videoId }.coerceAtLeast(0)
-                            onSongClick(allSongs, globalIdx)
+                            // Pages are contiguous slices of allSongs; resolve by the tile's stable queue
+                            // position rather than videoId (duplicate tracks can appear in a feed).
+                            val globalIdx = position * 9 + itemIdx
+                            if (globalIdx in allSongs.indices) onSongClick(allSongs, globalIdx)
                         }
                     } else {
                         tile.visibility = View.INVISIBLE
@@ -592,8 +594,9 @@ class HomeFeedAdapter(
                 when (val item = currentList.getOrNull(pos)) {
                     is CarouselItem.Song -> {
                         val songsOnly = currentList.filterIsInstance<CarouselItem.Song>().map { it.song }
-                        val exactIdx = songsOnly.indexOfFirst { it.videoId == item.song.videoId }.coerceAtLeast(0)
-                        onSongClick(songsOnly, exactIdx)
+                        // Keep the clicked item aligned with the exact row in this section's queue;
+                        // searching by videoId selects the wrong duplicate track.
+                        onSongClick(songsOnly, item.idx)
                     }
                     is CarouselItem.Card -> onCollectionClick(item.card)
                     null -> Unit

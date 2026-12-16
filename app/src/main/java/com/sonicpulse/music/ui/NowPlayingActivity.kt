@@ -94,6 +94,7 @@ class NowPlayingActivity : AppCompatActivity() {
     private var isUserSeeking = false
     private var isCurrentFav = false
     private var lastArtUrl: String? = null
+    private var metadataRequestId = 0
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -380,9 +381,14 @@ class NowPlayingActivity : AppCompatActivity() {
             loadArtworkWithFallback(artUrl, fallbackUrl)
         }
 
+        val requestId = ++metadataRequestId
         lifecycleScope.launch {
-            isCurrentFav = mediaId != null && withContext(Dispatchers.IO) { libraryDb.isFavorite(mediaId) }
-            updateFavoriteIcon()
+            val favorite = mediaId != null && withContext(Dispatchers.IO) { libraryDb.isFavorite(mediaId) }
+            // A slow DB read for the previous track must not overwrite the new track's state.
+            if (requestId == metadataRequestId) {
+                isCurrentFav = favorite
+                updateFavoriteIcon()
+            }
         }
     }
 
