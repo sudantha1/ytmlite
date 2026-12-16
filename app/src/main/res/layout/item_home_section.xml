@@ -6,17 +6,36 @@
         android:paddingTop="18dp"
         android:paddingBottom="10dp">
 
-    <TextView
-        android:id="@+id/tvSectionTitle"
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:ellipsize="end"
-        android:maxLines="1"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
         android:paddingHorizontal="18dp"
-        android:paddingBottom="12dp"
-        android:textColor="@color/text_primary"
-        android:textSize="21sp"
-        android:textStyle="bold" />
+        android:paddingBottom="12dp">
+
+        <TextView
+            android:id="@+id/tvSectionTitle"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textColor="@color/text_primary"
+            android:textSize="21sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnPlaySection"
+            android:layout_width="wrap_content"
+            android:layout_height="32dp"
+            android:background="@drawable/bg_glass_pill_bar"
+            android:gravity="center"
+            android:paddingHorizontal="12dp"
+            android:text="Play all"
+            android:textColor="@color/text_primary"
+            android:textSize="12sp" />
+    </LinearLayout>
 
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/rvSectionItems"

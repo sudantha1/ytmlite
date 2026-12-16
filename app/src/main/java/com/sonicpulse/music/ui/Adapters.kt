@@ -554,11 +554,12 @@ class HomeFeedAdapter(
     private class SectionVH(
         itemView: View,
         pool: RecyclerView.RecycledViewPool,
-        onSongClick: (List<SongItem>, Int) -> Unit,
+        private val onSongClick: (List<SongItem>, Int) -> Unit,
         onCollectionClick: (BrowseCardItem) -> Unit
     ) : RecyclerView.ViewHolder(itemView) {
 
         private val tvTitle: TextView = itemView.findViewById(R.id.tvSectionTitle)
+        private val btnPlayAll: TextView = itemView.findViewById(R.id.btnPlaySection)
         private val rvItems: RecyclerView = itemView.findViewById(R.id.rvSectionItems)
         private val carouselAdapter = CarouselAdapter(onSongClick, onCollectionClick)
 
@@ -573,6 +574,10 @@ class HomeFeedAdapter(
 
         fun bind(section: HomeSection) {
             tvTitle.text = section.title
+            btnPlayAll.visibility = if (section.songs.isNotEmpty()) View.VISIBLE else View.GONE
+            btnPlayAll.setOnClickListener {
+                if (section.songs.isNotEmpty()) onSongClick(section.songs, 0)
+            }
             val items = ArrayList<CarouselItem>(section.songs.size + section.cards.size)
             section.songs.forEachIndexed { idx, song ->
                 items.add(CarouselItem.Song(song, idx))
