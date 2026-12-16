@@ -502,8 +502,12 @@ class NowPlayingActivity : AppCompatActivity() {
         val sheet = BottomSheetDialog(this)
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(22), dp(12), dp(22), dp(24))
-            setBackgroundColor(ContextCompat.getColor(this@NowPlayingActivity, R.color.surface_dark))
+            setPadding(dp(22), dp(10), dp(22), dp(24))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                val radius = dp(28).toFloat()
+                cornerRadii = floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f)
+                setColor(ContextCompat.getColor(this@NowPlayingActivity, R.color.surface_dark))
+            }
         }
         val handle = View(this).apply {
             background = android.graphics.drawable.GradientDrawable().apply {
@@ -559,7 +563,7 @@ class NowPlayingActivity : AppCompatActivity() {
                 setTextColor(ContextCompat.getColor(this@NowPlayingActivity, R.color.text_primary))
                 setPadding(dp(18), 0, 0, 0)
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
-            content.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(54)))
+            content.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(50)))
         }
         sheet.setContentView(content)
         sheet.show()
