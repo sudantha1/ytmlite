@@ -4,6 +4,8 @@ import android.Manifest
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -12,40 +14,57 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.SeekBar
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.OptIn
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.widget.ImageViewCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import coil.load
+import coil.transform.RoundedCornersTransformation
 import com.google.common.util.concurrent.ListenableFuture
+import com.sonicpulse.music.data.LibraryDatabase
 import com.sonicpulse.music.data.SongItem
 import com.sonicpulse.music.data.YouTubeMusicEngine
 import com.sonicpulse.music.player.PlaybackService
 import com.sonicpulse.music.ui.SongAdapter
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : AppCompatActivity() {
+
+    private enum class Tab { SEARCH, FAVORITES, RECENT }
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
     private lateinit var adapter: SongAdapter
+    private lateinit var libraryDb: LibraryDatabase
 
+    private lateinit var tabSearch: TextView
+    private lateinit var tabFavorites: TextView
+    private lateinit var tabRecent: TextView
+    private lateinit var searchBarContainer: LinearLayout
     private lateinit var etSearch: EditText
     private lateinit var btnSearch: Button
     private lateinit var progressBar: ProgressBar
@@ -59,10 +78,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var ivPlayerThumb: ImageView
     private lateinit var tvPlayerTitle: TextView
     private lateinit var tvPlayerSubtitle: TextView
-    private lateinit var btnPrev: Button
-    private lateinit var btnPlayPause: Button
-    private lateinit var btnNext: Button
+    private lateinit var btnPlayerFav: ImageButton
+    private lateinit var btnRepeat: ImageButton
+    private lateinit var btnPrev: ImageButton
+    private lateinit var btnPlayPause: ImageButton
+    private lateinit var btnNext: ImageButton
 
+    private var currentTab = Tab.SEARCH
+    private var lastSearchResults: List<SongItem> = emptyList()
+    private var favoriteUrls: Set<String> = emptySet()
     private var progressJob: Job? = null
     private var isUserSeeking = false
 
@@ -72,7 +96,9 @@ class MainActivity : AppCompatActivity() {
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            btnPlayPause.text = if (isPlaying) "⏸" else "▶"
+            btnPlayPause.setImageResource(
+                if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play
+            )
             if (isPlaying) {
                 startProgressLoop()
             } else {
@@ -89,9 +115,19 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        override fun onRepeatModeChanged(repeatMode: Int) {
+            updateRepeatButton(repeatMode)
+        }
+
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             syncMetadataWithController()
             updateProgress()
+            if (currentTab == Tab.RECENT) {
+                lifecycleScope.launch {
+                    delay(250L)
+                    loadTabContent()
+                }
+            }
         }
 
         override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
@@ -101,7 +137,7 @@ class MainActivity : AppCompatActivity() {
         override fun onPlayerError(error: PlaybackException) {
             progressBar.visibility = View.GONE
             tvPlayerSubtitle.text = "Error: ${error.localizedMessage ?: "Playback failed"}"
-            btnPlayPause.text = "▶"
+            btnPlayPause.setImageResource(R.drawable.ic_play)
         }
     }
 
@@ -109,7 +145,13 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
+        libraryDb = LibraryDatabase.get(this)
+
         findViewById<TextView>(R.id.tvVersion).text = "v${BuildConfig.VERSION_NAME}"
+        tabSearch = findViewById(R.id.tabSearch)
+        tabFavorites = findViewById(R.id.tabFavorites)
+        tabRecent = findViewById(R.id.tabRecent)
+        searchBarContainer = findViewById(R.id.searchBarContainer)
         etSearch = findViewById(R.id.etSearch)
         btnSearch = findViewById(R.id.btnSearch)
         progressBar = findViewById(R.id.progressBar)
@@ -123,6 +165,8 @@ class MainActivity : AppCompatActivity() {
         ivPlayerThumb = findViewById(R.id.ivPlayerThumb)
         tvPlayerTitle = findViewById(R.id.tvPlayerTitle)
         tvPlayerSubtitle = findViewById(R.id.tvPlayerSubtitle)
+        btnPlayerFav = findViewById(R.id.btnPlayerFav)
+        btnRepeat = findViewById(R.id.btnRepeat)
         btnPrev = findViewById(R.id.btnPrev)
         btnPlayPause = findViewById(R.id.btnPlayPause)
         btnNext = findViewById(R.id.btnNext)
@@ -130,6 +174,8 @@ class MainActivity : AppCompatActivity() {
         requestNotificationPermissionIfNeeded()
         setupRecyclerView()
         setupListeners()
+        refreshFavoriteUrls()
+        updateTabStyles()
     }
 
     override fun onStart() {
@@ -142,6 +188,10 @@ class MainActivity : AppCompatActivity() {
             controller.addListener(playerListener)
             syncUiWithController()
         }, ContextCompat.getMainExecutor(this))
+
+        if (currentTab != Tab.SEARCH) {
+            loadTabContent()
+        }
     }
 
     override fun onStop() {
@@ -166,12 +216,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupRecyclerView() {
-        adapter = SongAdapter { songs, index -> playQueue(songs, index) }
+        adapter = SongAdapter(
+            onClick = { songs, index -> playQueue(songs, index) },
+            onFavoriteClick = { song -> toggleFavorite(song) }
+        )
         rvSongs.layoutManager = LinearLayoutManager(this)
         rvSongs.adapter = adapter
     }
 
     private fun setupListeners() {
+        tabSearch.setOnClickListener { switchTab(Tab.SEARCH) }
+        tabFavorites.setOnClickListener { switchTab(Tab.FAVORITES) }
+        tabRecent.setOnClickListener { switchTab(Tab.RECENT) }
+
         btnSearch.setOnClickListener { performSearch() }
 
         etSearch.setOnEditorActionListener { _, actionId, _ ->
@@ -181,6 +238,35 @@ class MainActivity : AppCompatActivity() {
             } else {
                 false
             }
+        }
+
+        btnPlayerFav.setOnClickListener {
+            val item = mediaController?.currentMediaItem ?: return@setOnClickListener
+            val metadata = item.mediaMetadata
+            val song = SongItem(
+                title = metadata.title?.toString().orEmpty(),
+                artist = metadata.artist?.toString().orEmpty(),
+                url = item.mediaId,
+                thumbnailUrl = metadata.artworkUri?.toString(),
+                durationSec = metadata.extras?.getLong("durationSec", 0L) ?: 0L
+            )
+            toggleFavorite(song)
+        }
+
+        btnRepeat.setOnClickListener {
+            val controller = mediaController ?: return@setOnClickListener
+            val nextMode = when (controller.repeatMode) {
+                Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+                Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                else -> Player.REPEAT_MODE_OFF
+            }
+            controller.repeatMode = nextMode
+            val label = when (nextMode) {
+                Player.REPEAT_MODE_ALL -> "Repeat: All"
+                Player.REPEAT_MODE_ONE -> "Repeat: One"
+                else -> "Repeat: Off"
+            }
+            Toast.makeText(this, label, Toast.LENGTH_SHORT).show()
         }
 
         btnPlayPause.setOnClickListener {
@@ -222,6 +308,112 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
+    private fun switchTab(tab: Tab) {
+        if (currentTab == tab) return
+        currentTab = tab
+        if (tab != Tab.SEARCH) hideKeyboard()
+        updateTabStyles()
+        loadTabContent()
+    }
+
+    private fun updateTabStyles() {
+        val activeBg = ContextCompat.getColor(this, R.color.accent_pulse)
+        val inactiveBg = ContextCompat.getColor(this, R.color.surface_dark)
+        val activeText = Color.WHITE
+        val inactiveText = Color.parseColor("#9AA0A6")
+
+        val tabs = listOf(
+            tabSearch to Tab.SEARCH,
+            tabFavorites to Tab.FAVORITES,
+            tabRecent to Tab.RECENT
+        )
+        for ((view, tab) in tabs) {
+            val isSelected = tab == currentTab
+            ViewCompat.setBackgroundTintList(
+                view,
+                ColorStateList.valueOf(if (isSelected) activeBg else inactiveBg)
+            )
+            view.setTextColor(if (isSelected) activeText else inactiveText)
+        }
+        searchBarContainer.visibility = if (currentTab == Tab.SEARCH) View.VISIBLE else View.GONE
+    }
+
+    private fun loadTabContent() {
+        when (currentTab) {
+            Tab.SEARCH -> {
+                if (lastSearchResults.isEmpty()) {
+                    adapter.submitList(emptyList(), favoriteUrls)
+                    tvStatus.text = "Search any YouTube Music track to play"
+                    tvStatus.visibility = View.VISIBLE
+                } else {
+                    tvStatus.visibility = View.GONE
+                    adapter.submitList(lastSearchResults, favoriteUrls)
+                }
+            }
+
+            Tab.FAVORITES -> {
+                lifecycleScope.launch {
+                    val favs = withContext(Dispatchers.IO) { libraryDb.getFavorites() }
+                    favoriteUrls = favs.map { it.url }.toSet()
+                    if (currentTab != Tab.FAVORITES) return@launch
+                    adapter.submitList(favs, favoriteUrls)
+                    if (favs.isEmpty()) {
+                        tvStatus.text = "No favorites yet • Tap the heart icon on any song"
+                        tvStatus.visibility = View.VISIBLE
+                    } else {
+                        tvStatus.visibility = View.GONE
+                    }
+                    updatePlayerFavoriteIcon()
+                }
+            }
+
+            Tab.RECENT -> {
+                lifecycleScope.launch {
+                    val (history, favUrls) = withContext(Dispatchers.IO) {
+                        libraryDb.getHistory() to libraryDb.getFavoriteUrls()
+                    }
+                    favoriteUrls = favUrls
+                    if (currentTab != Tab.RECENT) return@launch
+                    adapter.submitList(history, favoriteUrls)
+                    if (history.isEmpty()) {
+                        tvStatus.text = "No recently played tracks yet"
+                        tvStatus.visibility = View.VISIBLE
+                    } else {
+                        tvStatus.visibility = View.GONE
+                    }
+                    updatePlayerFavoriteIcon()
+                }
+            }
+        }
+    }
+
+    private fun refreshFavoriteUrls() {
+        lifecycleScope.launch {
+            favoriteUrls = withContext(Dispatchers.IO) { libraryDb.getFavoriteUrls() }
+            adapter.updateFavorites(favoriteUrls)
+            updatePlayerFavoriteIcon()
+        }
+    }
+
+    private fun toggleFavorite(song: SongItem) {
+        lifecycleScope.launch {
+            val isNowFav = withContext(Dispatchers.IO) {
+                libraryDb.toggleFavorite(song)
+            }
+            favoriteUrls = if (isNowFav) {
+                favoriteUrls + song.url
+            } else {
+                favoriteUrls - song.url
+            }
+            if (currentTab == Tab.FAVORITES) {
+                loadTabContent()
+            } else {
+                adapter.updateFavorites(favoriteUrls)
+            }
+            updatePlayerFavoriteIcon()
+        }
+    }
+
     private fun performSearch() {
         val query = etSearch.text.toString().trim()
         if (query.isEmpty()) return
@@ -236,28 +428,37 @@ class MainActivity : AppCompatActivity() {
                 YouTubeMusicEngine.searchSongs(query)
             }.onSuccess { songs ->
                 progressBar.visibility = View.GONE
+                lastSearchResults = songs
+                if (currentTab != Tab.SEARCH) return@onSuccess
                 if (songs.isEmpty()) {
-                    adapter.submitList(emptyList())
+                    adapter.submitList(emptyList(), favoriteUrls)
                     tvStatus.text = "No songs found"
                     tvStatus.visibility = View.VISIBLE
                 } else {
                     tvStatus.visibility = View.GONE
-                    adapter.submitList(songs)
+                    adapter.submitList(songs, favoriteUrls)
                 }
             }.onFailure { error ->
                 progressBar.visibility = View.GONE
-                tvStatus.visibility = View.VISIBLE
-                tvStatus.text = "Search error: ${error.localizedMessage ?: "Unknown error"}"
+                if (currentTab == Tab.SEARCH) {
+                    tvStatus.visibility = View.VISIBLE
+                    tvStatus.text = "Search error: ${error.localizedMessage ?: "Unknown error"}"
+                }
             }
         }
     }
 
+    @OptIn(UnstableApi::class)
     private fun playQueue(songs: List<SongItem>, startIndex: Int) {
         val controller = mediaController ?: return
         val mediaItems = songs.map { item ->
+            val extras = Bundle().apply {
+                putLong("durationSec", item.durationSec)
+            }
             val metadata = MediaMetadata.Builder()
                 .setTitle(item.title)
                 .setArtist(item.artist)
+                .setExtras(extras)
                 .apply {
                     item.thumbnailUrl?.let { setArtworkUri(Uri.parse(it)) }
                 }
@@ -266,6 +467,7 @@ class MainActivity : AppCompatActivity() {
             MediaItem.Builder()
                 .setMediaId(item.url)
                 .setUri(item.url)
+                .setCustomCacheKey(item.url)
                 .setMediaMetadata(metadata)
                 .build()
         }
@@ -280,13 +482,16 @@ class MainActivity : AppCompatActivity() {
 
     private fun syncUiWithController() {
         val controller = mediaController ?: return
+        updateRepeatButton(controller.repeatMode)
         if (controller.currentMediaItem == null) {
             miniPlayer.visibility = View.GONE
             return
         }
         miniPlayer.visibility = View.VISIBLE
         syncMetadataWithController()
-        btnPlayPause.text = if (controller.isPlaying) "⏸" else "▶"
+        btnPlayPause.setImageResource(
+            if (controller.isPlaying) R.drawable.ic_pause else R.drawable.ic_play
+        )
         progressBar.visibility =
             if (controller.playbackState == Player.STATE_BUFFERING) View.VISIBLE else View.GONE
         updateProgress()
@@ -303,8 +508,41 @@ class MainActivity : AppCompatActivity() {
         ivPlayerThumb.load(metadata.artworkUri) {
             size(144, 144)
             crossfade(false)
-            placeholder(R.color.bg_dark)
-            error(R.color.bg_dark)
+            transformations(RoundedCornersTransformation(12f))
+            placeholder(R.drawable.bg_rounded)
+            error(R.drawable.bg_rounded)
+        }
+        updatePlayerFavoriteIcon()
+    }
+
+    private fun updatePlayerFavoriteIcon() {
+        val currentUrl = mediaController?.currentMediaItem?.mediaId
+        val isFav = currentUrl != null && favoriteUrls.contains(currentUrl)
+        btnPlayerFav.setImageResource(
+            if (isFav) R.drawable.ic_heart_filled else R.drawable.ic_heart_outline
+        )
+    }
+
+    private fun updateRepeatButton(repeatMode: Int) {
+        val accent = ContextCompat.getColor(this, R.color.accent_pulse)
+        when (repeatMode) {
+            Player.REPEAT_MODE_ONE -> {
+                ViewCompat.setBackgroundTintList(btnRepeat, ColorStateList.valueOf(accent))
+                ImageViewCompat.setImageTintList(btnRepeat, ColorStateList.valueOf(Color.WHITE))
+            }
+
+            Player.REPEAT_MODE_ALL -> {
+                ViewCompat.setBackgroundTintList(btnRepeat, ColorStateList.valueOf(Color.TRANSPARENT))
+                ImageViewCompat.setImageTintList(btnRepeat, ColorStateList.valueOf(accent))
+            }
+
+            else -> {
+                ViewCompat.setBackgroundTintList(btnRepeat, ColorStateList.valueOf(Color.TRANSPARENT))
+                ImageViewCompat.setImageTintList(
+                    btnRepeat,
+                    ColorStateList.valueOf(Color.parseColor("#7A818C"))
+                )
+            }
         }
     }
 
