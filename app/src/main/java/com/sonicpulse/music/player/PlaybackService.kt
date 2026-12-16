@@ -11,16 +11,18 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.sonicpulse.music.MainActivity
+import com.sonicpulse.music.data.AccountPrefs
 import com.sonicpulse.music.data.LibraryDatabase
+import com.sonicpulse.music.data.NetworkClient
 import com.sonicpulse.music.data.SongItem
 import com.sonicpulse.music.data.YouTubeMusicEngine
 import kotlinx.coroutines.CoroutineScope
@@ -38,19 +40,18 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
+        AccountPrefs.init(applicationContext)
 
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(30_000)
+        val okHttpFactory = OkHttpDataSource.Factory(NetworkClient.httpClient)
+            .setUserAgent(NetworkClient.USER_AGENT)
 
-        val resolvingFactory = ResolvingDataSource.Factory(httpFactory) { dataSpec ->
+        val resolvingFactory = ResolvingDataSource.Factory(okHttpFactory) { dataSpec ->
             val rawUrl = dataSpec.uri.toString()
             if (rawUrl.contains("youtube.com") || rawUrl.contains("youtu.be")) {
                 val streamUrl = try {
                     YouTubeMusicEngine.getAudioStreamUrlBlocking(rawUrl)
                 } catch (e: Exception) {
-                    throw IOException("Failed to resolve audio stream", e)
+                    throw IOException("Failed to resolve audio stream: ${e.message}", e)
                 }
                 dataSpec.withUri(Uri.parse(streamUrl))
             } else {
@@ -98,9 +99,19 @@ class PlaybackService : MediaSessionService() {
                 mediaItem?.let { recordHistory(it) }
             }
 
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) {
+                    player.currentMediaItem?.mediaId?.let {
+                        YouTubeMusicEngine.resetAttempts(it)
+                    }
+                }
+            }
+
             override fun onPlayerError(error: PlaybackException) {
-                player.currentMediaItem?.mediaId?.let {
-                    YouTubeMusicEngine.invalidateCache(it)
+                val mediaId = player.currentMediaItem?.mediaId ?: return
+                if (YouTubeMusicEngine.advanceFallbackStream(mediaId)) {
+                    player.prepare()
+                    player.play()
                 }
             }
         })
