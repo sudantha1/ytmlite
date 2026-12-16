@@ -1,8 +1,10 @@
 package com.sonicpulse.music
 
 import android.Manifest
+import android.app.AlertDialog
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
@@ -12,6 +14,7 @@ import android.os.Bundle
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.webkit.CookieManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageButton
@@ -40,10 +43,12 @@ import androidx.recyclerview.widget.RecyclerView
 import coil.load
 import coil.transform.RoundedCornersTransformation
 import com.google.common.util.concurrent.ListenableFuture
+import com.sonicpulse.music.data.AccountPrefs
 import com.sonicpulse.music.data.LibraryDatabase
 import com.sonicpulse.music.data.SongItem
 import com.sonicpulse.music.data.YouTubeMusicEngine
 import com.sonicpulse.music.player.PlaybackService
+import com.sonicpulse.music.ui.LoginActivity
 import com.sonicpulse.music.ui.SongAdapter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -61,6 +66,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var adapter: SongAdapter
     private lateinit var libraryDb: LibraryDatabase
 
+    private lateinit var btnAccount: ImageButton
     private lateinit var tabSearch: TextView
     private lateinit var tabFavorites: TextView
     private lateinit var tabRecent: TextView
@@ -92,7 +98,13 @@ class MainActivity : AppCompatActivity() {
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { /* Permission result handled by system */ }
+    ) { /* Handled by OS */ }
+
+    private val loginLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        updateAccountIcon()
+    }
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -136,7 +148,8 @@ class MainActivity : AppCompatActivity() {
 
         override fun onPlayerError(error: PlaybackException) {
             progressBar.visibility = View.GONE
-            tvPlayerSubtitle.text = "Error: ${error.localizedMessage ?: "Playback failed"}"
+            val rootCause = error.cause?.localizedMessage ?: error.errorCodeName
+            tvPlayerSubtitle.text = "Retry failed: $rootCause"
             btnPlayPause.setImageResource(R.drawable.ic_play)
         }
     }
@@ -145,9 +158,11 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
+        AccountPrefs.init(this)
         libraryDb = LibraryDatabase.get(this)
 
         findViewById<TextView>(R.id.tvVersion).text = "v${BuildConfig.VERSION_NAME}"
+        btnAccount = findViewById(R.id.btnAccount)
         tabSearch = findViewById(R.id.tabSearch)
         tabFavorites = findViewById(R.id.tabFavorites)
         tabRecent = findViewById(R.id.tabRecent)
@@ -176,6 +191,7 @@ class MainActivity : AppCompatActivity() {
         setupListeners()
         refreshFavoriteUrls()
         updateTabStyles()
+        updateAccountIcon()
     }
 
     override fun onStart() {
@@ -203,6 +219,76 @@ class MainActivity : AppCompatActivity() {
         super.onStop()
     }
 
+    private fun updateAccountIcon() {
+        val color = if (AccountPrefs.isLoggedIn()) {
+            ContextCompat.getColor(this, R.color.accent_pulse)
+        } else {
+            Color.parseColor("#9AA0A6")
+        }
+        ImageViewCompat.setImageTintList(btnAccount, ColorStateList.valueOf(color))
+    }
+
+    private fun showAccountAndPoTokenDialog() {
+        val loggedIn = AccountPrefs.isLoggedIn()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 28, 48, 12)
+        }
+
+        val tvAccountStatus = TextView(this).apply {
+            text = if (loggedIn) {
+                "Google Account: Connected"
+            } else {
+                "Google Account: Not signed in"
+            }
+            setTextColor(if (loggedIn) Color.parseColor("#4ADE80") else Color.parseColor("#9AA0A6"))
+            textSize = 14f
+        }
+        container.addView(tvAccountStatus)
+
+        val etVisitor = EditText(this).apply {
+            hint = "Visitor Data (auto-filled on Google Login)"
+            setText(AccountPrefs.visitorData)
+            textSize = 13f
+        }
+        container.addView(etVisitor)
+
+        val etPoToken = EditText(this).apply {
+            hint = "Web PO Token (optional, fixes 403 errors)"
+            setText(AccountPrefs.poToken)
+            textSize = 13f
+        }
+        container.addView(etPoToken)
+
+        val builder = AlertDialog.Builder(this)
+            .setTitle("Account & PO Token")
+            .setView(container)
+            .setPositiveButton("Save Tokens") { _, _ ->
+                AccountPrefs.visitorData = etVisitor.text.toString().trim()
+                AccountPrefs.poToken = etPoToken.text.toString().trim()
+                YouTubeMusicEngine.clearAllStreamCache()
+                Toast.makeText(this, "Saved PO Token settings", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Close", null)
+
+        if (loggedIn) {
+            builder.setNeutralButton("Sign Out") { _, _ ->
+                AccountPrefs.clearAccount()
+                CookieManager.getInstance().removeAllCookies(null)
+                CookieManager.getInstance().flush()
+                YouTubeMusicEngine.clearAllStreamCache()
+                updateAccountIcon()
+                Toast.makeText(this, "Signed out", Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            builder.setNeutralButton("Google Sign-In") { _, _ ->
+                loginLauncher.launch(Intent(this, LoginActivity::class.java))
+            }
+        }
+
+        builder.show()
+    }
+
     private fun requestNotificationPermissionIfNeeded() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
@@ -225,6 +311,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupListeners() {
+        btnAccount.setOnClickListener { showAccountAndPoTokenDialog() }
         tabSearch.setOnClickListener { switchTab(Tab.SEARCH) }
         tabFavorites.setOnClickListener { switchTab(Tab.FAVORITES) }
         tabRecent.setOnClickListener { switchTab(Tab.RECENT) }
