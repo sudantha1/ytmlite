@@ -92,13 +92,15 @@ class PlaybackService : MediaSessionService() {
         )
         val mediaSourceFactory = SonicPulseMediaSourceFactory(upstreamFactory)
 
-        // Fast-start low-RAM buffer settings (prevents 1MB+ silent download stalls)
+        // Start as soon as the first playable audio is ready, then build a meaningful reserve.
+        // A tiny rebuffer threshold made slow/variable links repeatedly stall a moment after start.
+        // Keep startup latency low while requiring a few seconds of reserve before resuming from a stall.
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 15_000,
-                /* maxBufferMs = */ 50_000,
+                /* minBufferMs = */ 30_000,
+                /* maxBufferMs = */ 60_000,
                 /* bufferForPlaybackMs = */ 150,
-                /* bufferForPlaybackAfterRebufferMs = */ 500
+                /* bufferForPlaybackAfterRebufferMs = */ 5_000
             )
             .build()
 
