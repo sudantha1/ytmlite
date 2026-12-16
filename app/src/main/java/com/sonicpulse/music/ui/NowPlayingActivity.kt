@@ -213,16 +213,19 @@ class NowPlayingActivity : AppCompatActivity() {
                 val accent = ContextCompat.getColor(this@NowPlayingActivity, R.color.accent_pulse)
                 val muted = ContextCompat.getColor(this@NowPlayingActivity, R.color.text_secondary)
                 if (remaining == -1L) {
+                    tvSleepBadge.visibility = View.VISIBLE
                     tvSleepBadge.text = "End"
                     ImageViewCompat.setImageTintList(ivSleepTimer, ColorStateList.valueOf(accent))
                     tvSleepTimerLabel.setTextColor(accent)
                 } else if (remaining > 0L) {
+                    tvSleepBadge.visibility = View.VISIBLE
                     val mins = (remaining / 60_000L) + 1L
                     tvSleepBadge.text = "${mins}m"
                     ImageViewCompat.setImageTintList(ivSleepTimer, ColorStateList.valueOf(accent))
                     tvSleepTimerLabel.setTextColor(accent)
                 } else {
                     tvSleepBadge.text = ""
+                    tvSleepBadge.visibility = View.GONE
                     ImageViewCompat.setImageTintList(ivSleepTimer, ColorStateList.valueOf(muted))
                     tvSleepTimerLabel.setTextColor(muted)
                 }
@@ -561,6 +564,7 @@ class NowPlayingActivity : AppCompatActivity() {
                 text = label
                 textSize = 16f
                 setTextColor(ContextCompat.getColor(this@NowPlayingActivity, R.color.text_primary))
+                gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(18), 0, 0, 0)
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
             content.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(50)))

@@ -41,11 +41,16 @@
             android:id="@+id/tvSleepBadge"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:gravity="end"
-            android:minWidth="32dp"
+            android:layout_marginEnd="8dp"
+            android:background="@drawable/bg_glass_pill_bar"
+            android:gravity="center"
+            android:minWidth="36dp"
+            android:paddingHorizontal="9dp"
+            android:paddingVertical="5dp"
             android:textColor="@color/accent_pulse"
             android:textSize="12sp"
-            android:textStyle="bold" />
+            android:textStyle="bold"
+            android:visibility="gone" />
 
         <ImageButton
             android:id="@+id/btnNowMore"
