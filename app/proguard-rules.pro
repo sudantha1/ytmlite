@@ -1,0 +1,1 @@
+# SonicPulse ProGuard rules
