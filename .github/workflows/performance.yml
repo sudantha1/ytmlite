@@ -1,8 +1,9 @@
 name: Macrobenchmark & Frame Timing
 
-# Runs the Macrobenchmark suite (cold startup + Home/Library scroll jank at
-# 60/120fps frame timing) on an Android emulator, using the non-debuggable
-# `benchmark` build type (release + R8 + profileable + Baseline Profile).
+# Boots a headless KVM emulator and runs the Macrobenchmark suite (cold
+# startup + Home/Library scroll jank at 60/120fps frame timing) against the
+# non-debuggable `benchmark` build type (release + R8 + profileable +
+# Baseline Profile). Failures are surfaced as check annotations.
 # Triggers on pushes that touch playback/UI/benchmark code, manually from the
 # Actions tab, or via the weekly schedule to track performance regressions.
 on:
@@ -15,6 +16,7 @@ on:
       - 'benchmark/**'
       - 'gradle/**'
       - '.github/workflows/performance.yml'
+      - '.github/scripts/macrobenchmark.sh'
   schedule:
     - cron: '0 3 * * 1'
 
@@ -47,37 +49,7 @@ jobs:
           gradle-version: '9.9.3'
 
       - name: Run Macrobenchmark (startup + jank-free scroll)
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 30
-          arch: x86_64
-          target: google_apis
-          profile: pixel6
-          disable-animations: true
-          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
-          script: |
-            set +e
-            ./gradlew :benchmark:connectedBenchmarkAndroidTest --no-daemon > bench.log 2>&1
-            status=$?
-            if [ $status -ne 0 ]; then
-              python3 - <<'PYEOF'
-            import os
-            path = 'bench.log'
-            lines = open(path, errors='replace').read().splitlines() if os.path.exists(path) else ['bench.log missing']
-            tail = lines[-60:]
-            msg = '\n'.join(tail)
-            if len(msg) > 6000:
-                msg = '...(truncated)...\n' + msg[-6000:]
-            esc = msg.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
-            print(f"::error title=Macrobenchmark failed::{esc}")
-            summary = os.environ.get('GITHUB_STEP_SUMMARY')
-            if summary:
-                with open(summary, 'a') as f:
-                    f.write('### Macrobenchmark failed\n\n```\n' + msg + '\n```\n')
-            PYEOF
-              exit $status
-            fi
-            tail -n 40 bench.log
+        run: bash .github/scripts/macrobenchmark.sh
 
       - name: Upload benchmark results (frame timing + startup)
         if: always()
@@ -86,6 +58,7 @@ jobs:
           name: macrobenchmark-results
           path: |
             bench.log
+            emulator.log
             benchmark/build/outputs/**
             benchmark/build/reports/**
           if-no-files-found: warn
