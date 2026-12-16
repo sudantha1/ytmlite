@@ -530,7 +530,7 @@ class HttpRangeInputStream(
         private const val TAG = "HttpRangeInputStream"
         private val mediaLengthPattern = Regex("[?&]clen=([0-9]+)")
         private val contentRangePattern = Regex("bytes ([0-9]+)-([0-9]+)/([0-9]+|\\*)")
-        private const val STARTUP_PROBE_CHUNK_SIZE = 65_536
+        private const val STARTUP_PROBE_CHUNK_SIZE = 16_384
         private const val DEFAULT_CHUNK_SIZE = 1_048_576
         private const val DEFAULT_STARTUP_REQUEST_TIMEOUT_MS = 15_000L
         private const val DEFAULT_REQUEST_TIMEOUT_MS = 20_000L

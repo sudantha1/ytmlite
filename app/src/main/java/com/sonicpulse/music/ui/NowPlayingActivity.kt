@@ -6,14 +6,18 @@ import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.NumberPicker
+import android.widget.CheckBox
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.SeekBar
@@ -63,6 +67,7 @@ class NowPlayingActivity : AppCompatActivity() {
 
     private lateinit var rootContainer: LinearLayout
     private lateinit var btnCollapse: ImageButton
+    private lateinit var btnNowMore: ImageButton
     private lateinit var tvSleepBadge: TextView
     private lateinit var ivArtwork: ImageView
     private lateinit var pbBuffering: ProgressBar
@@ -143,6 +148,7 @@ class NowPlayingActivity : AppCompatActivity() {
 
         rootContainer = findViewById(R.id.nowPlayingRoot)
         btnCollapse = findViewById(R.id.btnCollapse)
+        btnNowMore = findViewById(R.id.btnNowMore)
         tvSleepBadge = findViewById(R.id.tvSleepBadge)
         ivArtwork = findViewById(R.id.ivNowArtwork)
         pbBuffering = findViewById(R.id.pbNowBuffering)
@@ -206,7 +212,11 @@ class NowPlayingActivity : AppCompatActivity() {
             SleepTimerManager.remainingMs.collectLatest { remaining ->
                 val accent = ContextCompat.getColor(this@NowPlayingActivity, R.color.accent_pulse)
                 val muted = ContextCompat.getColor(this@NowPlayingActivity, R.color.text_secondary)
-                if (remaining > 0L) {
+                if (remaining == -1L) {
+                    tvSleepBadge.text = "End"
+                    ImageViewCompat.setImageTintList(ivSleepTimer, ColorStateList.valueOf(accent))
+                    tvSleepTimerLabel.setTextColor(accent)
+                } else if (remaining > 0L) {
                     val mins = (remaining / 60_000L) + 1L
                     tvSleepBadge.text = "${mins}m"
                     ImageViewCompat.setImageTintList(ivSleepTimer, ColorStateList.valueOf(accent))
@@ -232,6 +242,7 @@ class NowPlayingActivity : AppCompatActivity() {
 
     private fun setupListeners() {
         btnCollapse.setOnClickListener { finish() }
+        btnNowMore.setOnClickListener { showSongOptions() }
 
         btnShare.setOnClickListener {
             bounceView(it)
@@ -479,22 +490,207 @@ class NowPlayingActivity : AppCompatActivity() {
         }
     }
 
-    private fun showSleepTimerDialog() {
-        val options = arrayOf("15 minutes", "30 minutes", "45 minutes", "60 minutes", "Turn off timer")
-        val minutes = intArrayOf(15, 30, 45, 60, 0)
+    private fun showSongOptions() {
+        val options = arrayOf("Song details", "Start radio", "Add to playlist", "Share", "Sleep timer", "Up next")
         AlertDialog.Builder(this)
-            .setTitle("Sleep Timer")
+            .setTitle(tvTitle.text)
             .setItems(options) { _, which ->
-                val mins = minutes[which]
-                if (mins == 0) {
-                    SleepTimerManager.cancel()
-                    Toast.makeText(this, "Sleep timer turned off", Toast.LENGTH_SHORT).show()
-                } else {
-                    SleepTimerManager.start(mins)
-                    Toast.makeText(this, "Sleep timer set for $mins minutes", Toast.LENGTH_SHORT).show()
+                when (which) {
+                    0 -> showSongDetails()
+                    1 -> startRadioFromCurrentSong()
+                    2 -> showAddToPlaylist()
+                    3 -> btnShare.performClick()
+                    4 -> showSleepTimerDialog()
+                    5 -> showQueueBottomSheet()
                 }
             }
             .show()
+    }
+
+    private fun currentSong(): SongItem? {
+        val item = mediaController?.currentMediaItem ?: return null
+        val metadata = item.mediaMetadata
+        return SongItem(
+            videoId = SongItem.extractVideoId(item.mediaId),
+            title = metadata.title?.toString().orEmpty(),
+            artist = metadata.artist?.toString().orEmpty(),
+            url = SongItem.normalizeUrl(item.mediaId),
+            thumbnailUrl = metadata.artworkUri?.toString(),
+            durationSec = metadata.extras?.getLong("durationSec", 0L) ?: 0L
+        )
+    }
+
+    private fun startRadioFromCurrentSong() {
+        val song = currentSong() ?: return
+        lifecycleScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) { SonicPulseEngine.getRadioQueue(videoId = song.videoId) }
+            }.onSuccess { page ->
+                val queue = (listOf(song) + page.songs).distinctBy { it.videoId }
+                val items = queue.map { entry ->
+                    val extras = Bundle().apply { putLong("durationSec", entry.durationSec) }
+                    val metadata = MediaMetadata.Builder()
+                        .setTitle(entry.title)
+                        .setArtist(entry.artist)
+                        .setExtras(extras)
+                        .apply { entry.thumbnailUrl?.let { setArtworkUri(Uri.parse(it)) } }
+                        .build()
+                    MediaItem.Builder().setMediaId(entry.url).setUri(entry.url).setMediaMetadata(metadata).build()
+                }
+                mediaController?.let { controller ->
+                    controller.sendCustomCommand(PlaybackService.CMD_RESET_RADIO_STATE, Bundle.EMPTY)
+                    controller.setMediaItems(items, 0, 0L)
+                    controller.prepare()
+                    controller.play()
+                }
+            }.onFailure { Toast.makeText(this@NowPlayingActivity, "Could not start radio", Toast.LENGTH_SHORT).show() }
+        }
+    }
+
+    private fun showAddToPlaylist() {
+        val song = currentSong() ?: return
+        lifecycleScope.launch {
+            val playlists = withContext(Dispatchers.IO) { libraryDb.getLocalPlaylists() }
+            if (playlists.isEmpty()) {
+                Toast.makeText(this@NowPlayingActivity, "Create a local playlist in Library first", Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            AlertDialog.Builder(this@NowPlayingActivity)
+                .setTitle("Add to playlist")
+                .setItems(playlists.map { it.title }.toTypedArray()) { _, index ->
+                    val playlist = playlists.getOrNull(index) ?: return@setItems
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        libraryDb.addSongToLocalPlaylist(playlist.browseId, song)
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(this@NowPlayingActivity, "Added to ${playlist.title}", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+                .show()
+        }
+    }
+
+    private fun showSongDetails() {
+        val song = currentSong() ?: return
+        val duration = if (song.durationSec > 0) formatTime(song.durationSec * 1000L) else "Unknown"
+        val details = mutableListOf(
+            "Title" to song.title,
+            "Artist" to song.artist,
+            "Album" to (mediaController?.mediaMetadata?.albumTitle?.toString() ?: "YouTube Music"),
+            "Duration" to duration,
+            "Media ID" to song.videoId,
+            "Source" to "YouTube Music"
+        )
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(24, 10, 24, 24)
+        }
+        fun renderDetails() {
+            content.removeAllViews()
+            details.forEach { (label, value) ->
+                content.addView(TextView(this).apply {
+                    text = label
+                    textSize = 13f
+                    setTextColor(ContextCompat.getColor(this@NowPlayingActivity, R.color.text_secondary))
+                    setPadding(0, 12, 0, 2)
+                })
+                content.addView(TextView(this).apply {
+                    text = value.ifBlank { "Unknown" }
+                    textSize = 16f
+                    setTextColor(ContextCompat.getColor(this@NowPlayingActivity, R.color.text_primary))
+                    setPadding(0, 0, 0, 6)
+                })
+            }
+        }
+        renderDetails()
+        val scroll = ScrollView(this).apply { addView(content) }
+        val dialog = BottomSheetDialog(this).apply { setContentView(scroll) }
+        dialog.show()
+        lifecycleScope.launch {
+            val stream = withContext(Dispatchers.IO) {
+                runCatching { SonicPulseEngine.streamResolver.resolve(song.videoId) }.getOrNull()
+            }
+            if (stream != null && dialog.isShowing) {
+                details += listOf(
+                    "Client" to stream.clientName,
+                    "Profile" to stream.profileId,
+                    "Itag" to (stream.itag?.toString() ?: "Unknown"),
+                    "MIME type" to (stream.mimeType ?: "Unknown"),
+                    "Bitrate" to (stream.bitrate?.let { "${it / 1000} kbps" } ?: "Unknown"),
+                    "File size" to (stream.contentLengthBytes?.let { "%.1f MB".format(it / 1_048_576f) } ?: "Unknown")
+                )
+                renderDetails()
+            }
+        }
+    }
+
+    private fun showSleepTimerDialog() {
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(24, 12, 24, 8)
+        }
+        val heading = TextView(this).apply {
+            text = "Sleep timer"
+            textSize = 24f
+            setTextColor(getColor(R.color.text_primary))
+            gravity = Gravity.CENTER
+            setPadding(0, 8, 0, 14)
+        }
+        panel.addView(heading)
+
+        val pickers = LinearLayout(this).apply { gravity = Gravity.CENTER }
+        val hours = NumberPicker(this).apply { minValue = 0; maxValue = 23; wrapSelectorWheel = true }
+        val mins = NumberPicker(this).apply { minValue = 0; maxValue = 59; wrapSelectorWheel = true; value = 30 }
+        pickers.addView(hours, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val colon = TextView(this).apply { text = ":"; textSize = 24f; setTextColor(getColor(R.color.text_secondary)) }
+        pickers.addView(colon)
+        pickers.addView(mins, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        panel.addView(pickers)
+
+        val endOfSong = CheckBox(this).apply {
+            text = "End of current song"
+            setTextColor(getColor(R.color.text_primary))
+            buttonTintList = ColorStateList.valueOf(getColor(R.color.accent_pulse))
+        }
+        panel.addView(endOfSong)
+        val stopWhenDone = CheckBox(this).apply {
+            text = "Stop playback when timer ends"
+            setTextColor(getColor(R.color.text_secondary))
+            buttonTintList = ColorStateList.valueOf(getColor(R.color.accent_pulse))
+            isChecked = true
+        }
+        panel.addView(stopWhenDone)
+
+        val dialog = AlertDialog.Builder(this)
+            .setView(panel)
+            .setNegativeButton("Cancel", null)
+            .setNeutralButton("Reset", null)
+            .setPositiveButton("Start", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                SleepTimerManager.cancel()
+                Toast.makeText(this, "Sleep timer reset", Toast.LENGTH_SHORT).show()
+                dialog.dismiss()
+            }
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                if (endOfSong.isChecked) {
+                    SleepTimerManager.startAtEndOfSong(stopWhenDone.isChecked)
+                    Toast.makeText(this, "Timer will stop after this song", Toast.LENGTH_SHORT).show()
+                    dialog.dismiss()
+                } else {
+                    val total = hours.value * 60 + mins.value
+                    if (total > 0) {
+                        SleepTimerManager.start(total, stopWhenDone.isChecked)
+                        Toast.makeText(this, "Sleep timer set", Toast.LENGTH_SHORT).show()
+                        dialog.dismiss()
+                    } else {
+                        Toast.makeText(this, "Choose a timer duration", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+        dialog.show()
     }
 
     private fun showQueueBottomSheet() {
@@ -535,6 +731,7 @@ class NowPlayingActivity : AppCompatActivity() {
         }
 
         val queueItems = (0 until c.mediaItemCount).map { c.getMediaItemAt(it) }.toMutableList()
+        var highlightedIndex = c.currentMediaItemIndex
         var isRequestingMore = false
 
         val adapter = object : RecyclerView.Adapter<QueueVH>() {
@@ -546,6 +743,10 @@ class NowPlayingActivity : AppCompatActivity() {
             override fun onBindViewHolder(holder: QueueVH, position: Int) {
                 val item = queueItems[position]
                 val isCurrent = position == c.currentMediaItemIndex
+                holder.itemView.setBackgroundResource(
+                    if (isCurrent) R.drawable.bg_queue_current else android.R.drawable.list_selector_background
+                )
+                holder.tvCurrentBadge.visibility = if (isCurrent) View.VISIBLE else View.GONE
                 holder.tvTitle.text = item.mediaMetadata.title ?: ""
                 holder.tvTitle.setTextColor(
                     if (isCurrent) getColor(R.color.accent_pulse) else getColor(R.color.text_primary)
@@ -554,6 +755,7 @@ class NowPlayingActivity : AppCompatActivity() {
                 val vid = SongItem.extractVideoId(item.mediaId)
                 val thumbUrl = item.mediaMetadata.artworkUri?.toString()?.takeIf { it.isNotBlank() }
                     ?: if (vid.length == 11) "https://i.ytimg.com/vi/$vid/hqdefault.jpg" else null
+                holder.btnRemove.visibility = if (isCurrent) View.INVISIBLE else View.VISIBLE
                 holder.ivThumb.load(thumbUrl) {
                     size(120, 120)
                     crossfade(false)
@@ -605,7 +807,12 @@ class NowPlayingActivity : AppCompatActivity() {
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                adapter.notifyItemRangeChanged(0, queueItems.size)
+                val previous = highlightedIndex
+                highlightedIndex = c.currentMediaItemIndex
+                if (previous in queueItems.indices) adapter.notifyItemChanged(previous)
+                if (highlightedIndex in queueItems.indices && highlightedIndex != previous) {
+                    adapter.notifyItemChanged(highlightedIndex)
+                }
             }
         }
         c.addListener(queueTimelineListener)
@@ -746,6 +953,7 @@ class NowPlayingActivity : AppCompatActivity() {
 
     private class QueueVH(itemView: View) : RecyclerView.ViewHolder(itemView) {
         val ivThumb: ImageView = itemView.findViewById(R.id.ivQueueThumb)
+        val tvCurrentBadge: TextView = itemView.findViewById(R.id.tvQueueCurrentBadge)
         val tvTitle: TextView = itemView.findViewById(R.id.tvQueueTitle)
         val tvArtist: TextView = itemView.findViewById(R.id.tvQueueArtist)
         val btnRemove: ImageButton = itemView.findViewById(R.id.btnQueueRemove)

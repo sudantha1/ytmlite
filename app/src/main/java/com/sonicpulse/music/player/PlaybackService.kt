@@ -97,8 +97,8 @@ class PlaybackService : MediaSessionService() {
             .setBufferDurationsMs(
                 /* minBufferMs = */ 15_000,
                 /* maxBufferMs = */ 50_000,
-                /* bufferForPlaybackMs = */ 750,
-                /* bufferForPlaybackAfterRebufferMs = */ 2_000
+                /* bufferForPlaybackMs = */ 150,
+                /* bufferForPlaybackAfterRebufferMs = */ 500
             )
             .build()
 
@@ -151,6 +151,8 @@ class PlaybackService : MediaSessionService() {
                 if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) {
                     resetRadioQueueState()
                 }
+                val sleepTimerExpired = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
+                    SleepTimerManager.onCurrentSongEnded()
                 reportedStartVideoId = null
                 watchtimeJob?.cancel()
                 mediaItem?.let { recordHistory(it) }
@@ -159,7 +161,16 @@ class PlaybackService : MediaSessionService() {
                 if (player.playWhenReady) {
                     armStallWatchdog()
                 }
-                ensureInfiniteQueueIfNeeded(force = false)
+                if (!sleepTimerExpired) ensureInfiniteQueueIfNeeded(force = false)
+                // Resolve the next stream while this track is playing; tapping Next can then
+                // reuse the short-lived URL/headers and avoid an avoidable resolver round trip.
+                val nextIndex = player.currentMediaItemIndex + 1
+                if (nextIndex in 0 until player.mediaItemCount) {
+                    val nextVideoId = SongItem.extractVideoId(player.getMediaItemAt(nextIndex).mediaId)
+                    serviceScope.launch {
+                        runCatching { SonicPulseEngine.streamResolver.resolve(nextVideoId) }
+                    }
+                }
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -188,6 +199,8 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
+                val endedBySleepTimer = playbackState == Player.STATE_ENDED &&
+                    SleepTimerManager.onCurrentSongEnded()
                 when (playbackState) {
                     Player.STATE_READY -> {
                         val mediaId = player.currentMediaItem?.mediaId ?: return
@@ -211,7 +224,7 @@ class PlaybackService : MediaSessionService() {
                     Player.STATE_IDLE, Player.STATE_ENDED -> {
                         stallWatchdogJob?.cancel()
                         watchtimeJob?.cancel()
-                        if (playbackState == Player.STATE_ENDED && player.mediaItemCount > 0) {
+                        if (playbackState == Player.STATE_ENDED && player.mediaItemCount > 0 && !endedBySleepTimer) {
                             ensureInfiniteQueueIfNeeded(force = true, autoPlayWhenAppended = true)
                         }
                     }
