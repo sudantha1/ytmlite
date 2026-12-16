@@ -185,6 +185,8 @@ class MainActivity : AppCompatActivity() {
     private var homeContinuation: String? = null
     private var homeLoadGeneration = 0L
     private val requestedHomeContinuationTokens = mutableSetOf<String>()
+    private var nextHomeCategoryIndex = 0
+    private var homeFeedIsFiltered = false
     private var isLoadingMoreHome = false
     private var homeLoadedFromNetwork = false
     private var homeLoadJob: Job? = null
@@ -467,7 +469,9 @@ class MainActivity : AppCompatActivity() {
                 if (dy <= 0) return
                 val total = homeLm.itemCount
                 val lastVisible = homeLm.findLastVisibleItemPosition()
-                if (!isLoadingMoreHome && homeContinuation != null && lastVisible >= total - 3) {
+                val hasMoreHome = homeContinuation != null ||
+                    (!homeFeedIsFiltered && nextHomeCategoryIndex < homeChips.size)
+                if (!isLoadingMoreHome && hasMoreHome && lastVisible >= total - 3) {
                     loadNextHomePage()
                 }
             }
@@ -768,6 +772,8 @@ class MainActivity : AppCompatActivity() {
         currentHomeSections.addAll(data.sections)
         homeContinuation = data.continuation
         requestedHomeContinuationTokens.clear()
+        nextHomeCategoryIndex = 0
+        homeFeedIsFiltered = isChipFiltered
 
         if (currentSpeedDial.isEmpty() && currentHomeSections.isEmpty()) {
             tvHomeStatus.text = "No recommendations available right now.\nPull down to refresh or search."
@@ -825,8 +831,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadNextHomePage() {
-        val token = homeContinuation ?: return
-        if (isLoadingMoreHome || token in requestedHomeContinuationTokens) return
+        if (isLoadingMoreHome) return
+        val token = homeContinuation
+        if (token == null) {
+            loadNextHomeCategory()
+            return
+        }
+        if (token in requestedHomeContinuationTokens) return
         val generation = homeLoadGeneration
         requestedHomeContinuationTokens.add(token)
         isLoadingMoreHome = true
@@ -847,10 +858,12 @@ class MainActivity : AppCompatActivity() {
                     homeContinuation = nextToken?.takeUnless { it in requestedHomeContinuationTokens }
                     homeFeedAdapter.submit(currentSpeedDial, currentHomeSections.toList(), showLoadingFooter = false)
 
-                    // YouTube can return an empty/repeated shelf page with another continuation.
-                    // Continue immediately so the user can keep scrolling instead of hitting a dead end.
-                    if (fresh.isEmpty() && homeContinuation != null) {
-                        rvHomeFeed.post { loadNextHomePage() }
+                    // Keep filling until the viewport has real scrollable content. This also
+                    // chains an empty/repeated continuation page without requiring a second swipe.
+                    rvHomeFeed.post {
+                        val hasMore = homeContinuation != null ||
+                            (!homeFeedIsFiltered && nextHomeCategoryIndex < homeChips.size)
+                        if (hasMore && !rvHomeFeed.canScrollVertically(1)) loadNextHomePage()
                     }
                 }
                 .onFailure {
@@ -859,6 +872,53 @@ class MainActivity : AppCompatActivity() {
                     isLoadingMoreHome = false
                     homeFeedAdapter.submit(currentSpeedDial, currentHomeSections.toList(), showLoadingFooter = false)
                 }
+        }
+    }
+
+    /** Load another category feed after the main personalized continuation is exhausted. */
+    private fun loadNextHomeCategory() {
+        if (isLoadingMoreHome || homeFeedIsFiltered) return
+        val index = nextHomeCategoryIndex
+        val chip = homeChips.getOrNull(index) ?: return
+        nextHomeCategoryIndex = index + 1
+        val generation = homeLoadGeneration
+        isLoadingMoreHome = true
+        homeFeedAdapter.submit(currentSpeedDial, currentHomeSections.toList(), showLoadingFooter = true)
+
+        homeContinuationJob?.cancel()
+        homeContinuationJob = lifecycleScope.launch {
+            runCatching {
+                SonicPulseEngine.getHomePage(params = chip.params, browseId = chip.browseId ?: "FEmusic_home")
+            }.onSuccess { page ->
+                if (generation != homeLoadGeneration) return@onSuccess
+                isLoadingMoreHome = false
+
+                val categorySections = buildList {
+                    if (page.speedDialSongs.isNotEmpty()) {
+                        add(HomeSection("${chip.title} mixes", page.speedDialSongs, emptyList(), isSongList = true))
+                    }
+                    addAll(page.sections)
+                }.map { section -> section.copy(title = "${chip.title} · ${section.title}") }
+
+                val existingKeys = currentHomeSections.mapTo(HashSet(), ::homeSectionKey)
+                val fresh = categorySections.filter { existingKeys.add(homeSectionKey(it)) }
+                currentHomeSections.addAll(fresh)
+                homeFeedAdapter.submit(currentSpeedDial, currentHomeSections.toList(), showLoadingFooter = false)
+
+                // Skip empty categories, and keep filling a short viewport so more suggestions
+                // appear naturally as the user scrolls down.
+                rvHomeFeed.post {
+                    val hasMore = nextHomeCategoryIndex < homeChips.size
+                    if (hasMore && (fresh.isEmpty() || !rvHomeFeed.canScrollVertically(1))) {
+                        loadNextHomeCategory()
+                    }
+                }
+            }.onFailure {
+                if (generation != homeLoadGeneration) return@onFailure
+                nextHomeCategoryIndex = index
+                isLoadingMoreHome = false
+                homeFeedAdapter.submit(currentSpeedDial, currentHomeSections.toList(), showLoadingFooter = false)
+            }
         }
     }
 
