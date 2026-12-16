@@ -183,6 +183,8 @@ class MainActivity : AppCompatActivity() {
     private var currentSpeedDial: List<SongItem> = emptyList()
     private val currentHomeSections = mutableListOf<HomeSection>()
     private var homeContinuation: String? = null
+    private var homeLoadGeneration = 0L
+    private val requestedHomeContinuationTokens = mutableSetOf<String>()
     private var isLoadingMoreHome = false
     private var homeLoadedFromNetwork = false
     private var homeLoadJob: Job? = null
@@ -765,6 +767,7 @@ class MainActivity : AppCompatActivity() {
         currentHomeSections.clear()
         currentHomeSections.addAll(data.sections)
         homeContinuation = data.continuation
+        requestedHomeContinuationTokens.clear()
 
         if (currentSpeedDial.isEmpty() && currentHomeSections.isEmpty()) {
             tvHomeStatus.text = "No recommendations available right now.\nPull down to refresh or search."
@@ -782,6 +785,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun loadHomeFeed(force: Boolean, chip: HomeChip? = null) {
         if (homeLoadedFromNetwork && !force && chip == null) return
+        val generation = ++homeLoadGeneration
         homeLoadJob?.cancel()
         homeContinuationJob?.cancel()
         isLoadingMoreHome = false
@@ -802,11 +806,13 @@ class MainActivity : AppCompatActivity() {
                     browseId = chip?.browseId ?: "FEmusic_home"
                 )
             }.onSuccess { data ->
+                if (generation != homeLoadGeneration) return@onSuccess
                 progressBar.visibility = View.GONE
                 swipeRefreshHome.isRefreshing = false
                 if (chip == null) homeLoadedFromNetwork = true
                 applyHomePageData(data, isChipFiltered = chip != null)
             }.onFailure { err ->
+                if (generation != homeLoadGeneration) return@onFailure
                 progressBar.visibility = View.GONE
                 swipeRefreshHome.isRefreshing = false
                 if (!hasVisibleContent) {
@@ -820,26 +826,47 @@ class MainActivity : AppCompatActivity() {
 
     private fun loadNextHomePage() {
         val token = homeContinuation ?: return
-        if (isLoadingMoreHome) return
+        if (isLoadingMoreHome || token in requestedHomeContinuationTokens) return
+        val generation = homeLoadGeneration
+        requestedHomeContinuationTokens.add(token)
         isLoadingMoreHome = true
         homeFeedAdapter.submit(currentSpeedDial, currentHomeSections.toList(), showLoadingFooter = true)
 
         homeContinuationJob?.cancel()
         homeContinuationJob = lifecycleScope.launch {
-            runCatching {
-                SonicPulseEngine.getHomeContinuation(token)
-            }.onSuccess { (moreSections, nextToken) ->
-                isLoadingMoreHome = false
-                homeContinuation = nextToken
-                val existingTitles = currentHomeSections.mapTo(HashSet()) { it.title }
-                val fresh = moreSections.filter { it.title !in existingTitles }
-                currentHomeSections.addAll(fresh)
-                homeFeedAdapter.submit(currentSpeedDial, currentHomeSections.toList(), showLoadingFooter = false)
-            }.onFailure {
-                isLoadingMoreHome = false
-                homeFeedAdapter.submit(currentSpeedDial, currentHomeSections.toList(), showLoadingFooter = false)
-            }
+            runCatching { SonicPulseEngine.getHomeContinuation(token) }
+                .onSuccess { (moreSections, nextToken) ->
+                    if (generation != homeLoadGeneration || homeContinuation != token) return@onSuccess
+                    isLoadingMoreHome = false
+
+                    // Home shelves can repeat titles on later pages. Deduplicate only identical
+                    // shelf payloads; title-only filtering dropped whole categories from the feed.
+                    val existingKeys = currentHomeSections.mapTo(HashSet(), ::homeSectionKey)
+                    val fresh = moreSections.filter { existingKeys.add(homeSectionKey(it)) }
+                    currentHomeSections.addAll(fresh)
+                    homeContinuation = nextToken?.takeUnless { it in requestedHomeContinuationTokens }
+                    homeFeedAdapter.submit(currentSpeedDial, currentHomeSections.toList(), showLoadingFooter = false)
+
+                    // YouTube can return an empty/repeated shelf page with another continuation.
+                    // Continue immediately so the user can keep scrolling instead of hitting a dead end.
+                    if (fresh.isEmpty() && homeContinuation != null) {
+                        rvHomeFeed.post { loadNextHomePage() }
+                    }
+                }
+                .onFailure {
+                    if (generation != homeLoadGeneration) return@onFailure
+                    requestedHomeContinuationTokens.remove(token)
+                    isLoadingMoreHome = false
+                    homeFeedAdapter.submit(currentSpeedDial, currentHomeSections.toList(), showLoadingFooter = false)
+                }
         }
+    }
+
+    private fun homeSectionKey(section: HomeSection): String = buildString {
+        append(section.title).append('|')
+        section.songs.forEach { append(it.videoId).append(',') }
+        append('|')
+        section.cards.forEach { append(it.browseId).append(',') }
     }
 
     // ---- SEARCH TAB (LETTER-BY-LETTER SUGGESTIONS + GOOGLE HISTORY SYNC) ----
