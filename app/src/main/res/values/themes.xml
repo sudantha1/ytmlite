@@ -75,7 +75,7 @@
         <item name="shapeAppearance">@style/ShapeAppearance.SonicPulse.BottomSheet</item>
     </style>
 
-    <style name="ShapeAppearance.SonicPulse.BottomSheet" parent="ShapeAppearance.Material3.BottomSheet">
+    <style name="ShapeAppearance.SonicPulse.BottomSheet" parent="ShapeAppearance.Material3.Corner.Large">
         <item name="cornerFamily">rounded</item>
         <item name="cornerSizeTopLeft">28dp</item>
         <item name="cornerSizeTopRight">28dp</item>
