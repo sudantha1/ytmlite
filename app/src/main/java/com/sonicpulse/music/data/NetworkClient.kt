@@ -1,19 +1,37 @@
 package com.sonicpulse.music.data
 
+import android.content.Context
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.HttpClientEngine
+import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.compression.ContentEncoding
+import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.serialization.kotlinx.json.json
+import kotlinx.serialization.json.Json
+import okhttp3.Cache
+import okhttp3.ConnectionPool
 import okhttp3.Dns
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import okhttp3.Response
 import okhttp3.dnsoverhttps.DnsOverHttps
+import java.io.File
+import java.io.IOException
 import java.net.InetAddress
-import java.net.URLDecoder
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 
 object NetworkClient {
 
-    const val USER_AGENT =
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
+    @Volatile
+    private var appCacheDir: File? = null
+
+    fun init(context: Context) {
+        appCacheDir = context.applicationContext.cacheDir
+    }
 
     private val bootstrapClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -44,7 +62,8 @@ object NetworkClient {
             .build()
     }
 
-    private val smartDns = object : Dns {
+    // Smart DoH fallback: System DNS -> Cloudflare 1.1.1.1 -> Google 8.8.8.8
+    val smartDns: Dns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
             return try {
                 Dns.SYSTEM.lookup(hostname)
@@ -62,60 +81,81 @@ object NetworkClient {
         }
     }
 
-    // Clean client with Smart DoH DNS — NO web cookies injected (used for ANDROID_VR, IOS, ExoPlayer, NewPipe)
-    val baseClient: OkHttpClient by lazy {
+    val sharedOkHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .dns(smartDns)
+            .connectionPool(ConnectionPool(10, 5, TimeUnit.MINUTES))
             .retryOnConnectionFailure(true)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .build()
     }
 
-    // Alias kept for OkHttpDownloader (clean unauthenticated requests)
-    val httpClient: OkHttpClient
-        get() = baseClient
-
-    private val ytmAuthInterceptor = Interceptor { chain ->
-        val original = chain.request()
-        val builder = original.newBuilder()
-
-        if (original.header("User-Agent") == null) {
-            builder.header("User-Agent", USER_AGENT)
-        }
-
-        val savedCookie = AccountPrefs.cookie
-        if (savedCookie.isNotBlank() && original.header("Cookie") == null) {
-            builder.header("Cookie", savedCookie)
-            AccountPrefs.buildSapisidHashHeader("https://music.youtube.com")?.let { authHeader ->
-                builder.header("Authorization", authHeader)
-                builder.header("X-Origin", "https://music.youtube.com")
-                builder.header("Origin", "https://music.youtube.com")
-            }
-        }
-
-        val cleanVisitor = decodeVisitorData(AccountPrefs.visitorData)
-        if (cleanVisitor.isNotBlank() && original.header("X-Goog-Visitor-Id") == null) {
-            builder.header("X-Goog-Visitor-Id", cleanVisitor)
-        }
-
-        chain.proceed(builder.build())
-    }
-
-    // Dedicated authenticated client ONLY for music.youtube.com WEB_REMIX APIs (Home Feed / Library)
-    val ytmAuthClient: OkHttpClient by lazy {
-        baseClient.newBuilder()
-            .addInterceptor(ytmAuthInterceptor)
+    val apiOkHttpClient: OkHttpClient by lazy {
+        val cacheParent = appCacheDir ?: File(System.getProperty("java.io.tmpdir") ?: ".")
+        sharedOkHttpClient.newBuilder()
+            .cache(Cache(File(cacheParent, "http_cache"), 25L * 1024L * 1024L))
             .build()
     }
 
-    fun decodeVisitorData(raw: String): String {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty()) return ""
-        return if (trimmed.contains("%")) {
-            runCatching { URLDecoder.decode(trimmed, "UTF-8") }.getOrDefault(trimmed)
-        } else {
-            trimmed
+    val directMediaHttpClient: OkHttpClient by lazy {
+        sharedOkHttpClient.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .addInterceptor(DirectMediaRedirectInterceptor)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+
+    val sharedHttpEngine: HttpClientEngine by lazy {
+        OkHttp.create { preconfigured = apiOkHttpClient }
+    }
+
+    val sharedJson: Json = Json {
+        ignoreUnknownKeys = true
+        explicitNulls = false
+        encodeDefaults = true
+    }
+
+    fun createKtorClient(): HttpClient = HttpClient(sharedHttpEngine) {
+        install(ContentNegotiation) {
+            json(sharedJson)
         }
+        install(ContentEncoding) {
+            gzip(0.9f)
+            deflate(0.8f)
+        }
+        install(HttpTimeout) {
+            requestTimeoutMillis = 30_000
+            connectTimeoutMillis = 15_000
+            socketTimeoutMillis = 30_000
+        }
+        expectSuccess = false
     }
 }
+
+internal object DirectMediaRedirectInterceptor : Interceptor {
+    override fun intercept(chain: Interceptor.Chain): Response {
+        var request = chain.request()
+        repeat(6) {
+            val url = request.url
+            if (!isTrustedDirectMediaEndpoint(url)) {
+                throw IOException("Direct media redirect is not a trusted HTTPS endpoint")
+            }
+            val response = chain.proceed(request)
+            if (!response.isRedirect) return response
+            val target = response.header("Location")?.let(url::resolve) ?: return response
+            response.close()
+            request = request.newBuilder().url(target).build()
+        }
+        throw IOException("Direct media exceeded the redirect limit")
+    }
+}
+
+internal fun isTrustedDirectMediaEndpoint(url: HttpUrl): Boolean =
+    url.isHttps && url.port == 443 && url.username.isEmpty() && url.password.isEmpty() &&
+        (
+            url.host == "googlevideo.com" || url.host.endsWith(".googlevideo.com") ||
+                url.host == "youtube.com" || url.host.endsWith(".youtube.com")
+        ) &&
+        url.encodedPath == "/videoplayback"

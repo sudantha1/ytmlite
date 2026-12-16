@@ -1,0 +1,452 @@
+package com.sonicpulse.music.data
+
+import android.util.Log
+import com.metrolist.innertubex.InnerTube
+import com.metrolist.innertubex.bodyAsTextLimited
+import com.metrolist.innertubex.cipher.YouTubeCipherService
+import com.metrolist.innertubex.extraction.AudioQuality
+import com.metrolist.innertubex.extraction.ContentHints
+import com.metrolist.innertubex.extraction.ExtractedStream
+import com.metrolist.innertubex.extraction.StreamExtractor
+import com.metrolist.innertubex.extraction.StreamResolveException
+import com.metrolist.innertubex.extraction.TokenProvider
+import com.metrolist.innertubex.extraction.strategy.ClientFailureKind
+import com.metrolist.innertubex.extraction.strategy.ClientHealthScope
+import com.metrolist.innertubex.extraction.strategy.PlaybackClientCatalog
+import com.metrolist.innertubex.extraction.strategy.PlaybackTransport
+import com.metrolist.innertubex.extraction.strategy.PoTokenProviderKind
+import com.metrolist.innertubex.models.YouTubeClient
+import com.metrolist.innertubex.sabr.SabrBootstrap
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.io.encoding.Base64
+import kotlin.time.Duration.Companion.milliseconds
+
+data class ResolvedAudioStream(
+    val videoId: String,
+    val url: String,
+    val headers: Map<String, String>,
+    val contentLengthBytes: Long? = null,
+    val mimeType: String? = null,
+    val bitrate: Int? = null,
+    val durationSeconds: Long? = null,
+    val clientName: String = "unknown",
+    val profileId: String = "unknown",
+    val requireBoundedRange: Boolean = true,
+    val useRangeChunks: Boolean = false,
+    val rangeChunkSizeBytes: Long = 1_048_576L,
+    val expiresAtMs: Long,
+    val sabrBootstrap: SabrBootstrap? = null,
+    val sabrTokenSupplier: (suspend () -> ByteArray?)? = null,
+    val onSabrAttestationPending: (() -> Unit)? = null,
+) {
+    val isSabr: Boolean get() = sabrBootstrap != null
+    val isHls: Boolean
+        get() = !isSabr && (
+            mimeType.orEmpty().contains("mpegurl", ignoreCase = true) ||
+                url.contains("/hls_playlist/", ignoreCase = true) ||
+                url.contains("/hls_variant/", ignoreCase = true) ||
+                url.substringBefore('?').endsWith(".m3u8", ignoreCase = true)
+            )
+}
+
+object WebPoTokenHealth {
+    const val TOKENLESS_AUDIO_CLIENT = "VISIONOS_0_1"
+    const val TOKENLESS_AUDIO_PROFILE = "VISIONOS_0_1__nopo"
+    private const val REJECTION_TTL_MS = 30 * 60_000L
+
+    @Volatile
+    private var rejectedUntilMs = 0L
+
+    fun recordRejection() {
+        rejectedUntilMs = System.currentTimeMillis() + REJECTION_TTL_MS
+    }
+
+    fun tokensRejected(): Boolean = System.currentTimeMillis() < rejectedUntilMs
+
+    fun reset() {
+        rejectedUntilMs = 0L
+    }
+}
+
+class StreamResolver(
+    private val extractor: StreamExtractor,
+    private val innerTube: InnerTube,
+    private val tokenProvider: TokenProvider?,
+    private val clientHealthTracker: ClientHealthTracker,
+    private val cipherService: YouTubeCipherService,
+) {
+    private val stateMutex = Mutex()
+    private val resourceCache = LinkedHashMap<String, ResolvedAudioStream>()
+    private val failedProfiles = ConcurrentHashMap<String, MutableMap<String, Long>>()
+
+    suspend fun resolve(
+        videoId: String,
+        forceRefresh: Boolean = false,
+        audioQuality: AudioQuality = AudioQuality.AUTO,
+    ): ResolvedAudioStream = withContext(Dispatchers.IO) {
+        val nowMs = System.currentTimeMillis()
+        val sessionGen = innerTube.sessionSnapshot().generation
+        val cacheKey = "$videoId:$sessionGen:${audioQuality.name}"
+
+        if (!forceRefresh) {
+            stateMutex.withLock {
+                resourceCache[cacheKey]?.let { cached ->
+                    if (nowMs < cached.expiresAtMs - CACHE_EXPIRY_SAFETY_WINDOW_MS) {
+                        return@withContext cached
+                    }
+                    resourceCache.remove(cacheKey)
+                }
+            }
+        } else {
+            stateMutex.withLock {
+                resourceCache.keys.removeAll { it.startsWith("$videoId:") }
+            }
+        }
+
+        val resolved = withTimeoutOrNull(RESOLVE_TIMEOUT_MS) {
+            resolveUncached(videoId, audioQuality)
+        } ?: throw StreamResolveException(
+            reason = StreamResolveException.Reason.NETWORK,
+            message = "Timed out resolving audio stream"
+        )
+
+        stateMutex.withLock {
+            while (resourceCache.size >= MAX_CACHE_ENTRIES) {
+                resourceCache.remove(resourceCache.keys.first())
+            }
+            resourceCache[cacheKey] = resolved
+        }
+        resolved
+    }
+
+    suspend fun reportPlaybackFailure(
+        videoId: String,
+        clientName: String?,
+        profileId: String?,
+        httpStatus: Int?,
+        isSabrAttestation: Boolean = false,
+    ) {
+        val untokenizedProfile403 = httpStatus == 403 && profileId?.endsWith("_nopo") == true
+        if (isSabrAttestation || (httpStatus == 403 && profileId?.endsWith("__po") == true)) {
+            WebPoTokenHealth.recordRejection()
+        }
+
+        val directProfile = PlaybackClientCatalog.manifests
+            .firstOrNull { it.id == PlaybackClientCatalog.manifestIdFromProfileId(profileId) }
+            ?.transports
+            ?.contains(PlaybackTransport.DIRECT) == true
+
+        val failureKeys = buildSet {
+            if (httpStatus == 410) return@buildSet
+            profileId?.takeIf { it.isNotBlank() }?.let(::add)
+            if ((!untokenizedProfile403 && httpStatus == 403 && !directProfile) || isEmpty()) {
+                clientName?.takeIf { it.isNotBlank() }?.let(::add)
+            }
+        }
+
+        stateMutex.withLock {
+            resourceCache.keys.removeAll { it.startsWith("$videoId:") }
+        }
+
+        if (failureKeys.isNotEmpty()) {
+            val expiresAt = System.currentTimeMillis() + FAILED_PROFILE_TTL_MS
+            val map = failedProfiles.getOrPut(videoId) { ConcurrentHashMap() }
+            failureKeys.forEach { map[it] = expiresAt }
+        }
+
+        if (httpStatus == 403 && !untokenizedProfile403) {
+            runCatching { tokenProvider?.invalidateAttestation() }
+            runCatching { cipherService.refreshAfterStreamRejection() }
+        }
+
+        if (httpStatus != 410) {
+            PlaybackClientCatalog.manifestIdFromProfileId(profileId)?.let { manifestId ->
+                val kind = when {
+                    httpStatus == 403 -> ClientFailureKind.MEDIA_FORBIDDEN
+                    isSabrAttestation -> ClientFailureKind.TOKEN
+                    else -> ClientFailureKind.MEDIA_FAILURE
+                }
+                clientHealthTracker.recordFailure(
+                    manifestId,
+                    kind,
+                    ClientHealthScope.from(ContentHints(), innerTube.hasSapCookieAuth())
+                )
+            }
+        }
+        Log.w(TAG, "Recorded failure videoId=$videoId client=$clientName profile=$profileId http=$httpStatus excluded=$failureKeys")
+    }
+
+    fun reportPlaybackSuccess(profileId: String?) {
+        PlaybackClientCatalog.manifestIdFromProfileId(profileId)?.let { manifestId ->
+            clientHealthTracker.recordSuccess(
+                manifestId,
+                ClientHealthScope.from(ContentHints(), innerTube.hasSapCookieAuth())
+            )
+        }
+    }
+
+    fun clearFailuresForVideo(videoId: String) {
+        failedProfiles.remove(videoId)
+    }
+
+    suspend fun clearAll() {
+        stateMutex.withLock {
+            resourceCache.clear()
+        }
+        failedProfiles.clear()
+        WebPoTokenHealth.reset()
+        runCatching { tokenProvider?.invalidateAttestation() }
+    }
+
+    private suspend fun resolveUncached(
+        videoId: String,
+        audioQuality: AudioQuality,
+    ): ResolvedAudioStream {
+        val nowMs = System.currentTimeMillis()
+        val hints = ContentHints(wantVideo = false)
+        val excludedClients = failedProfiles[videoId]
+            ?.filterValues { it > nowMs }
+            ?.keys
+            .orEmpty()
+
+        val scope = ClientHealthScope.from(hints, innerTube.hasSapCookieAuth())
+        val coolingClients = clientHealthTracker.clientsInCooldown(scope) - excludedClients
+        val deferredProfiles = CUTOFF_PROFILES
+
+        var lastFailure: StreamResolveException? = null
+
+        suspend fun extract(exclusions: Set<String>, retryHints: ContentHints = hints): ExtractedStream? =
+            try {
+                extractor.extract(videoId, retryHints, exclusions, audioQuality)
+            } catch (error: StreamResolveException) {
+                if (error.reason == StreamResolveException.Reason.NETWORK) throw error
+                lastFailure = error
+                null
+            }
+
+        suspend fun extractPreferred(retryHints: ContentHints = hints): ExtractedStream? =
+            extract(excludedClients + coolingClients + deferredProfiles, retryHints)
+                ?: if (coolingClients.isNotEmpty()) {
+                    extract(
+                        excludedClients + deferredProfiles +
+                            PlaybackClientCatalog.manifests
+                                .filterNot { it.id in coolingClients || it.client.clientName in coolingClients }
+                                .flatMap { listOf("${it.id}__po", "${it.id}__nopo") },
+                        retryHints
+                    )
+                } else {
+                    null
+                }
+
+        suspend fun extractAutomaticAudio(): ExtractedStream? = coroutineScope {
+            suspend fun attempt(retryHints: ContentHints): Result<ExtractedStream?> =
+                try {
+                    Result.success(extractPreferred(retryHints))
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    Result.failure(error)
+                }
+
+            val direct = async { attempt(hints) }
+            var sabr: Deferred<Result<ExtractedStream?>>? = null
+            try {
+                withTimeoutOrNull(DIRECT_AUDIO_TIMEOUT_MS) { direct.await() }
+                    ?.let { return@coroutineScope it.getOrThrow() }
+                sabr = async { attempt(hints.copy(sabrFirst = true)) }
+                val pending = mutableListOf(direct, sabr)
+                var failure: Throwable? = null
+                while (pending.isNotEmpty()) {
+                    val (completed, result) = select {
+                        pending.forEach { candidate -> candidate.onAwait { candidate to it } }
+                    }
+                    pending.remove(completed)
+                    result.getOrNull()?.let { return@coroutineScope it }
+                    result.exceptionOrNull()?.let { failure = it }
+                }
+                failure?.let { throw it }
+                null
+            } finally {
+                direct.cancel()
+                sabr?.cancel()
+            }
+        }
+
+        val tokenlessStream = if (
+            WebPoTokenHealth.tokensRejected() &&
+            WebPoTokenHealth.TOKENLESS_AUDIO_PROFILE !in excludedClients
+        ) {
+            runCatching {
+                withTimeoutOrNull(TOKENLESS_AUDIO_TIMEOUT_MS) {
+                    extract(
+                        excludedClients,
+                        hints.copy(playbackClientOverrideId = WebPoTokenHealth.TOKENLESS_AUDIO_CLIENT)
+                    )
+                }
+            }.getOrNull()
+        } else {
+            null
+        }
+
+        val preferredStream = tokenlessStream ?: withTimeoutOrNull(PREFERRED_CLIENT_TIMEOUT_MS) {
+            if (hints.allowSabr) extractAutomaticAudio() else extractPreferred()
+        }
+
+        val stream = preferredStream ?: extract(
+            excludedClients +
+                PlaybackClientCatalog.manifests
+                    .flatMap { listOf("${it.id}__po", "${it.id}__nopo") }
+                    .filterNot { it in deferredProfiles }
+        )
+
+        if (stream != null) {
+            Log.d(TAG, "Resolved $videoId via client=${stream.clientName} profile=${stream.profileId} sabr=${stream.sabrBootstrap != null}")
+            return stream.toResolvedAudioStream(videoId)
+        }
+
+        // Android HLS fallback
+        resolveAndroidHlsFallback(videoId)?.let { hls ->
+            Log.d(TAG, "Resolved $videoId via Android HLS fallback")
+            return hls
+        }
+
+        lastFailure?.let { failure ->
+            if (failure.reason == StreamResolveException.Reason.UNAVAILABLE) {
+                clientHealthTracker.forgivePlayabilityFailuresSince(nowMs)
+            }
+            throw failure
+        }
+
+        throw StreamResolveException(
+            reason = StreamResolveException.Reason.NO_PLAYABLE_STREAM,
+            message = "No playable audio stream found"
+        )
+    }
+
+    private suspend fun resolveAndroidHlsFallback(videoId: String): ResolvedAudioStream? =
+        try {
+            val responseText = innerTube.player(YouTubeClient.ANDROID, videoId)
+                .bodyAsTextLimited(4 * 1024 * 1024)
+            val root = NetworkClient.sharedJson.parseToJsonElement(responseText).jsonObject
+            val hlsUrl = (root["streamingData"] as? JsonObject)
+                ?.get("hlsManifestUrl")
+                ?.let { (it as? JsonPrimitive)?.contentOrNull }
+                ?.takeIf { it.isNotBlank() }
+                ?: return null
+            val durationSec = (root["videoDetails"] as? JsonObject)
+                ?.get("lengthSeconds")
+                ?.let { (it as? JsonPrimitive)?.contentOrNull?.toLongOrNull() }
+            ResolvedAudioStream(
+                videoId = videoId,
+                url = hlsUrl,
+                headers = mapOf("User-Agent" to YouTubeClient.ANDROID.userAgent),
+                mimeType = "application/x-mpegURL",
+                durationSeconds = durationSec,
+                clientName = YouTubeClient.ANDROID.clientName,
+                profileId = "ANDROID_HLS",
+                requireBoundedRange = false,
+                expiresAtMs = System.currentTimeMillis() + 5 * 60_000L,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Android HLS fallback failed: ${e::class.simpleName}")
+            null
+        }
+
+    private fun ExtractedStream.toResolvedAudioStream(videoId: String): ResolvedAudioStream {
+        val bootstrap = sabrBootstrap
+        val tokenSupplier = bootstrap
+            ?.takeIf { it.poToken == null }
+            ?.let { buildSabrTokenSupplier(it, profileId) }
+        val attestationReported = AtomicBoolean(false)
+        val expiryMs = expiresAt?.toEpochMilliseconds()
+            ?: (System.currentTimeMillis() + FALLBACK_RESOURCE_TTL_MS)
+        return ResolvedAudioStream(
+            videoId = videoId,
+            url = audioUrl,
+            headers = headers,
+            contentLengthBytes = contentLengthBytes ?: bootstrap?.contentLengthBytes,
+            mimeType = mimeType ?: bootstrap?.mimeType,
+            bitrate = bitrate,
+            durationSeconds = mediaMetadata?.durationSeconds ?: bootstrap?.durationMs?.div(1000L),
+            clientName = clientName,
+            profileId = profileId,
+            requireBoundedRange = requireBoundedRange,
+            useRangeChunks = useRangeChunks,
+            rangeChunkSizeBytes = rangeChunkSizeBytes,
+            expiresAtMs = expiryMs,
+            sabrBootstrap = bootstrap,
+            sabrTokenSupplier = tokenSupplier,
+            onSabrAttestationPending = if (bootstrap != null) {
+                {
+                    if (attestationReported.compareAndSet(false, true)) {
+                        WebPoTokenHealth.recordRejection()
+                    }
+                }
+            } else {
+                null
+            },
+        )
+    }
+
+    private fun buildSabrTokenSupplier(
+        bootstrap: SabrBootstrap,
+        profileId: String,
+    ): (suspend () -> ByteArray?)? {
+        if (bootstrap.poToken != null || tokenProvider == null) return null
+        val manifest = PlaybackClientCatalog.findManifest(profileId.substringBefore("__")) ?: return null
+        val kinds = manifest.poTokens.gvs.providers.ifEmpty { setOf(PoTokenProviderKind.WEBPAGE_ATTESTATION) }
+        if (kinds.none { it in tokenProvider.capabilities.providers }) return null
+        val session = innerTube.sessionSnapshot()
+        val mintMutex = Mutex()
+        return supplier@{
+            mintMutex.withLock {
+                if (innerTube.sessionSnapshot().generation != session.generation) return@supplier null
+                val visitor = bootstrap.tokenVisitorData?.takeIf(String::isNotBlank)
+                    ?: session.visitorData?.takeIf(String::isNotBlank)
+                    ?: innerTube.fetchFreshVisitorData(session)
+                    ?: return@supplier null
+                val cookie = session.cookie.takeIf { manifest.request.cookies }
+                val result = tokenProvider.peekCachedPoToken(bootstrap.videoId, visitor, cookie)
+                    ?: tokenProvider.getPoToken(bootstrap.videoId, visitor, cookie)
+                if (result?.visitorData != visitor) return@supplier null
+                val token = result.streamingDataToken
+                if (token.isBlank() || token.length > 21848) return@supplier null
+                val standard = token.replace('-', '+').replace('_', '/')
+                val padded = standard.padEnd(standard.length + (4 - standard.length % 4) % 4, '=')
+                Base64.decode(padded).takeIf { it.isNotEmpty() && it.size <= 16 * 1024 }
+            }
+        }
+    }
+
+    companion object {
+        private const val TAG = "StreamResolver"
+        private const val RESOLVE_TIMEOUT_MS = 45_000L
+        private const val DIRECT_AUDIO_TIMEOUT_MS = 5_000L
+        private const val PREFERRED_CLIENT_TIMEOUT_MS = 20_000L
+        private const val TOKENLESS_AUDIO_TIMEOUT_MS = 8_000L
+        private const val FAILED_PROFILE_TTL_MS = 120_000L
+        private const val FALLBACK_RESOURCE_TTL_MS = 5 * 60_000L
+        private const val CACHE_EXPIRY_SAFETY_WINDOW_MS = 15_000L
+        private const val MAX_CACHE_ENTRIES = 32
+        private val CUTOFF_PROFILES = setOf("VISIONOS_0_1__nopo", "VISIONOS_SABR__nopo")
+    }
+}

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TextView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/tvChip"
+    android:layout_width="wrap_content"
+    android:layout_height="34dp"
+    android:layout_marginHorizontal="4dp"
+    android:background="@drawable/bg_pill"
+    android:backgroundTint="@color/surface_elevated"
+    android:gravity="center"
+    android:paddingHorizontal="16dp"
+    android:textColor="@color/text_primary"
+    android:textSize="13sp"
+    android:textStyle="bold" />

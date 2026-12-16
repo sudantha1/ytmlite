@@ -1,0 +1,242 @@
+package com.sonicpulse.music.player
+
+import android.content.Context
+import android.net.Uri
+import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.BaseDataSource
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import com.sonicpulse.music.data.NetworkClient
+import com.sonicpulse.music.data.ResolvedAudioStream
+import com.sonicpulse.music.data.SongItem
+import com.sonicpulse.music.data.SonicPulseEngine
+import kotlinx.coroutines.runBlocking
+import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
+
+class HlsFallbackException(val stream: ResolvedAudioStream) : IOException("HLS fallback required")
+
+/**
+ * Upstream Media3 DataSource that resolves YouTube Music videoIds via InnerTubeX StreamResolver
+ * and delegates to Metrolist's HttpRangeInputStream (with bounded ranges, Accept-Encoding: identity,
+ * exact client headers, and 403 URL renewal), SabrInputStream (for SABR streams), or OkHttpDataSource.
+ */
+@OptIn(UnstableApi::class)
+class SonicPulseDataSource(
+    private val context: Context,
+    private val activeStreams: ConcurrentHashMap<String, ResolvedAudioStream>,
+) : BaseDataSource(/* isNetwork = */ true) {
+
+    private var delegateDataSource: DataSource? = null
+    private var ownedSeekableSource: SeekableMediaSource? = null
+    private var currentUri: Uri = Uri.EMPTY
+
+    override fun open(dataSpec: DataSpec): Long {
+        currentUri = dataSpec.uri
+        val raw = dataSpec.uri.toString()
+
+        // Direct HLS or already-resolved non-YouTube URLs pass through OkHttpDataSource with stored headers
+        if (!raw.contains("youtube.com") && !raw.contains("youtu.be") && !raw.startsWith("sonicpulse://")) {
+            val okSource = OkHttpDataSource.Factory(NetworkClient.sharedOkHttpClient)
+                .setDefaultRequestProperties(dataSpec.httpRequestHeaders)
+                .createDataSource()
+            delegateDataSource = okSource
+            return okSource.open(dataSpec)
+        }
+
+        val videoId = SongItem.extractVideoId(raw)
+        val resolved = try {
+            runBlocking { SonicPulseEngine.streamResolver.resolve(videoId) }
+        } catch (e: Exception) {
+            throw IOException(e.message ?: "Failed to resolve audio stream", e)
+        }
+        activeStreams[videoId] = resolved
+
+        if (resolved.isHls) {
+            throw HlsFallbackException(resolved)
+        }
+
+        if (resolved.isSabr) {
+            val bootstrap = resolved.sabrBootstrap ?: throw IOException("Missing SABR bootstrap")
+            val sabr = SabrInputStream(
+                mediaSize = bootstrap.contentLengthBytes ?: resolved.contentLengthBytes,
+                expectedDurationMs = bootstrap.durationMs,
+                streamFactory = { initial, pos ->
+                    sabrAudioPlaybackChunks(
+                        httpClient = SonicPulseEngine.httpClient,
+                        bootstrap = bootstrap,
+                        playbackPositionMs = pos,
+                        initialPlayerTimeMs = initial,
+                        tokenSupplier = resolved.sabrTokenSupplier,
+                        onAttestationPending = resolved.onSabrAttestationPending,
+                    )
+                },
+                tempDirectory = context.cacheDir,
+            )
+            ownedSeekableSource = sabr
+            val wrapped = BufferedAudioDataSource(SeekableMediaDataSource(sabr))
+            delegateDataSource = wrapped
+            return wrapped.open(dataSpec)
+        }
+
+        val contentLength = resolved.contentLengthBytes ?: 0L
+        val boundedHttp = resolved.url.startsWith("https://")
+        if ((boundedHttp || resolved.requireBoundedRange || resolved.useRangeChunks) && contentLength > 0L) {
+            val chunkSize = computeAudioChunkSize(resolved)
+            val rangeStream = HttpRangeInputStream(
+                httpClient = NetworkClient.directMediaHttpClient,
+                url = resolved.url,
+                requestHeaders = resolved.headers,
+                mediaSize = contentLength,
+                chunkSize = chunkSize,
+                prefetchAhead = true,
+                targetRequestDurationMs = 10_000L,
+                renewUrl = {
+                    val fresh = runCatching {
+                        SonicPulseEngine.streamResolver.reportPlaybackFailure(
+                            videoId = videoId,
+                            clientName = resolved.clientName,
+                            profileId = resolved.profileId,
+                            httpStatus = 403
+                        )
+                        SonicPulseEngine.streamResolver.resolve(videoId, forceRefresh = true)
+                    }.getOrNull()
+                    if (fresh != null && !fresh.isSabr && !fresh.isHls) {
+                        activeStreams[videoId] = fresh
+                        fresh.url to fresh.headers
+                    } else {
+                        null
+                    }
+                }
+            )
+            ownedSeekableSource = rangeStream
+            val wrapped = BufferedAudioDataSource(SeekableMediaDataSource(rangeStream))
+            delegateDataSource = wrapped
+            return wrapped.open(dataSpec)
+        }
+
+        val okSource = OkHttpDataSource.Factory(NetworkClient.directMediaHttpClient)
+            .setDefaultRequestProperties(resolved.headers)
+            .createDataSource()
+        delegateDataSource = okSource
+        val updatedSpec = dataSpec.buildUpon()
+            .setUri(Uri.parse(resolved.url))
+            .setHttpRequestHeaders(resolved.headers)
+            .build()
+        return okSource.open(updatedSpec)
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        return delegateDataSource?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
+    }
+
+    override fun getUri(): Uri = currentUri
+
+    override fun close() {
+        runCatching { delegateDataSource?.close() }
+        delegateDataSource = null
+        runCatching { ownedSeekableSource?.close() }
+        ownedSeekableSource = null
+    }
+
+    private fun computeAudioChunkSize(resource: ResolvedAudioStream): Int {
+        val limit = resource.rangeChunkSizeBytes.coerceIn(65_536L, 1_048_576L)
+        val bitrate = resource.bitrate
+        val size = resource.contentLengthBytes
+        val duration = resource.durationSeconds?.takeIf { it > 0L }
+        val bytesPerSec = bitrate?.takeIf { it > 0 }?.let { it.toLong() / 8L }
+            ?: if (size != null && size > 0L && duration != null) size / duration else null
+        return minOf(limit, bytesPerSec?.coerceIn(1L, Int.MAX_VALUE / 60L)?.times(60L) ?: limit).toInt()
+    }
+
+    class Factory(
+        private val context: Context,
+        private val activeStreams: ConcurrentHashMap<String, ResolvedAudioStream>,
+    ) : DataSource.Factory {
+        override fun createDataSource(): DataSource = SonicPulseDataSource(context.applicationContext, activeStreams)
+    }
+}
+
+@OptIn(UnstableApi::class)
+private class SeekableMediaDataSource(
+    private val source: SeekableMediaSource,
+) : BaseDataSource(true) {
+    private var opened = false
+    private var uri = Uri.EMPTY
+    private var readPosition = 0L
+    private var bytesRemaining = C.LENGTH_UNSET.toLong()
+
+    override fun open(dataSpec: DataSpec): Long {
+        uri = dataSpec.uri
+        transferInitializing(dataSpec)
+        source.seekToMediaPosition(dataSpec.position)
+        readPosition = dataSpec.position
+        val available = source.mediaSize?.minus(dataSpec.position)?.coerceAtLeast(0L)
+        bytesRemaining = when {
+            dataSpec.length != C.LENGTH_UNSET.toLong() -> available?.let { minOf(it, dataSpec.length) } ?: dataSpec.length
+            available != null -> available
+            else -> C.LENGTH_UNSET.toLong()
+        }
+        opened = true
+        transferStarted(dataSpec)
+        return bytesRemaining
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        if (length == 0) return 0
+        if (bytesRemaining == 0L) return C.RESULT_END_OF_INPUT
+        val requested = if (bytesRemaining == C.LENGTH_UNSET.toLong()) {
+            length
+        } else {
+            minOf(length.toLong(), bytesRemaining).toInt()
+        }
+        val count = source.readAtMediaPosition(readPosition, buffer, offset, requested)
+        if (count <= 0) return C.RESULT_END_OF_INPUT
+        readPosition += count
+        if (bytesRemaining != C.LENGTH_UNSET.toLong()) bytesRemaining -= count
+        bytesTransferred(count)
+        return count
+    }
+
+    override fun close() {
+        if (opened) {
+            opened = false
+            transferEnded()
+        }
+    }
+
+    override fun getUri(): Uri = uri
+}
+
+@OptIn(UnstableApi::class)
+private class BufferedAudioDataSource(
+    private val upstream: DataSource,
+) : DataSource by upstream {
+    private val bytes = ByteArray(8 * 1024)
+    private var position = 0
+    private var limit = 0
+
+    override fun open(dataSpec: DataSpec): Long {
+        position = 0
+        limit = 0
+        return upstream.open(dataSpec)
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        if (length == 0) return 0
+        if (position == limit) {
+            if (length >= bytes.size) return upstream.read(buffer, offset, length)
+            val count = upstream.read(bytes, 0, bytes.size)
+            if (count == C.RESULT_END_OF_INPUT) return count
+            position = 0
+            limit = count
+        }
+        val count = minOf(length, limit - position)
+        bytes.copyInto(buffer, offset, position, position + count)
+        position += count
+        return count
+    }
+}
