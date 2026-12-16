@@ -45,7 +45,10 @@ jobs:
         run: ./gradlew :app:assembleRelease --no-daemon
 
       - name: Name APK
-        run: cp app/build/outputs/apk/release/app-release.apk "SonicPulse-v1.0.${{ github.run_number }}.apk"
+        run: |
+          apk=$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' -print -quit)
+          test -n "$apk" || { echo "Release APK not found"; exit 1; }
+          cp "$apk" "SonicPulse-v1.0.${{ github.run_number }}.apk"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

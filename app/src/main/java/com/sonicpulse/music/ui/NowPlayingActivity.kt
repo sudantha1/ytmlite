@@ -44,6 +44,7 @@ import androidx.recyclerview.widget.RecyclerView
 import coil.load
 import coil.transform.RoundedCornersTransformation
 import com.google.android.material.bottomsheet.BottomSheetDialog
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.common.util.concurrent.ListenableFuture
 import com.sonicpulse.music.R
 import com.sonicpulse.music.data.LibraryDatabase
@@ -490,21 +491,56 @@ class NowPlayingActivity : AppCompatActivity() {
         }
     }
 
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
+
     private fun showSongOptions() {
-        val options = arrayOf("Song details", "Start radio", "Add to playlist", "Share", "Sleep timer", "Up next")
-        AlertDialog.Builder(this)
-            .setTitle(tvTitle.text)
-            .setItems(options) { _, which ->
-                when (which) {
-                    0 -> showSongDetails()
-                    1 -> startRadioFromCurrentSong()
-                    2 -> showAddToPlaylist()
-                    3 -> btnShare.performClick()
-                    4 -> showSleepTimerDialog()
-                    5 -> showQueueBottomSheet()
+        val options = listOf("Song details", "Start radio", "Add to playlist", "Share", "Sleep timer", "Up next")
+        val dialog = BottomSheetDialog(this)
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(12), dp(24), dp(24))
+        }
+        panel.addView(TextView(this).apply {
+            text = tvTitle.text
+            textSize = 22f
+            setTextColor(getColor(R.color.text_primary))
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(0, dp(12), 0, dp(4))
+        })
+        panel.addView(TextView(this).apply {
+            text = tvArtist.text
+            textSize = 14f
+            setTextColor(getColor(R.color.text_secondary))
+            setPadding(0, 0, 0, dp(16))
+        })
+        options.forEachIndexed { index, label ->
+            panel.addView(TextView(this).apply {
+                text = label
+                textSize = 16f
+                gravity = Gravity.CENTER_VERTICAL
+                setTextColor(getColor(R.color.text_primary))
+                setPadding(dp(16), 0, dp(16), 0)
+                minHeight = dp(52)
+                setBackgroundResource(R.drawable.bg_menu_row)
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    dialog.dismiss()
+                    when (index) {
+                        0 -> showSongDetails()
+                        1 -> startRadioFromCurrentSong()
+                        2 -> showAddToPlaylist()
+                        3 -> btnShare.performClick()
+                        4 -> showSleepTimerDialog()
+                        5 -> showQueueBottomSheet()
+                    }
                 }
-            }
-            .show()
+            })
+        }
+        dialog.setContentView(panel)
+        dialog.show()
     }
 
     private fun currentSong(): SongItem? {
@@ -627,14 +663,14 @@ class NowPlayingActivity : AppCompatActivity() {
     private fun showSleepTimerDialog() {
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(24, 12, 24, 8)
+            setPadding(dp(24), dp(12), dp(24), dp(8))
         }
         val heading = TextView(this).apply {
             text = "Sleep timer"
             textSize = 24f
             setTextColor(getColor(R.color.text_primary))
             gravity = Gravity.CENTER
-            setPadding(0, 8, 0, 14)
+            setPadding(0, dp(8), 0, dp(14))
         }
         panel.addView(heading)
 
@@ -661,7 +697,7 @@ class NowPlayingActivity : AppCompatActivity() {
         }
         panel.addView(stopWhenDone)
 
-        val dialog = AlertDialog.Builder(this)
+        val dialog = MaterialAlertDialogBuilder(this)
             .setView(panel)
             .setNegativeButton("Cancel", null)
             .setNeutralButton("Reset", null)
@@ -864,14 +900,14 @@ class NowPlayingActivity : AppCompatActivity() {
         val dialog = BottomSheetDialog(this)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(getColor(R.color.surface_dark))
-            setPadding(48, 36, 48, 44)
+            setPadding(dp(24), dp(20), dp(24), dp(24))
         }
         val title = TextView(this).apply {
             text = "Lyrics"
             setTextColor(Color.WHITE)
-            textSize = 19f
-            setPadding(0, 0, 0, 18)
+            textSize = 24f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setPadding(0, 0, 0, dp(16))
         }
         root.addView(title)
 
@@ -889,8 +925,8 @@ class NowPlayingActivity : AppCompatActivity() {
         }
         val tvLyrics = TextView(this).apply {
             setTextColor(getColor(R.color.text_primary))
-            textSize = 16f
-            setLineSpacing(12f, 1.15f)
+            textSize = 20f
+            setLineSpacing(dp(8).toFloat(), 1.15f)
         }
         scroll.addView(tvLyrics)
         root.addView(scroll)
@@ -900,6 +936,7 @@ class NowPlayingActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             val result = runCatching { SonicPulseEngine.getLyrics(videoId) }.getOrNull()
+            if (!dialog.isShowing) return@launch
             progress.visibility = View.GONE
             scroll.visibility = View.VISIBLE
             if (result == null || result.lines.isEmpty()) {

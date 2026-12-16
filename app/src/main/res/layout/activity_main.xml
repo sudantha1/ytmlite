@@ -124,7 +124,7 @@
                 android:layout_marginHorizontal="16dp"
                 android:layout_marginTop="12dp"
                 android:layout_marginBottom="10dp"
-                android:background="@drawable/bg_floating_pill"
+                android:background="@drawable/bg_glass_search"
                 android:gravity="center_vertical"
                 android:orientation="horizontal"
                 android:paddingHorizontal="16dp">
@@ -482,22 +482,22 @@
 
     </FrameLayout>
 
-    <!-- Floating Frosted Glass Pill Mini-Player -->
+    <!-- Floating glass mini-player -->
     <LinearLayout
         android:id="@+id/miniPlayer"
         android:layout_width="match_parent"
         android:layout_height="66dp"
         android:layout_marginHorizontal="10dp"
         android:layout_marginBottom="8dp"
-        android:background="@drawable/bg_floating_pill"
-        android:clickable="true"
         android:elevation="8dp"
+        android:visibility="gone"
+        android:background="@drawable/bg_glass_miniplayer"
+        android:clickable="true"
         android:focusable="true"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingStart="10dp"
-        android:paddingEnd="10dp"
-        android:visibility="gone">
+        android:paddingEnd="10dp">
 
         <ImageView
             android:id="@+id/ivMiniThumb"
@@ -568,12 +568,15 @@
             app:tint="@color/text_primary" />
     </LinearLayout>
 
-    <!-- Material 3 Dark Bottom Navigation Bar -->
+    <!-- Floating Glass Bottom Navigation (Metrolist M3 Expressive pill) -->
     <com.google.android.material.bottomnavigation.BottomNavigationView
         android:id="@+id/bottomNav"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:background="@color/surface_dark"
+        android:layout_height="64dp"
+        android:layout_marginHorizontal="10dp"
+        android:layout_marginBottom="10dp"
+        android:background="@drawable/bg_glass_nav"
+        android:elevation="8dp"
         app:itemActiveIndicatorStyle="@style/SonicPulse.BottomNav.Indicator"
         app:itemIconTint="@color/nav_item_tint"
         app:itemTextColor="@color/nav_item_tint"
