@@ -78,7 +78,16 @@ log "sdkmanager='$SDKMANAGER' avdmanager='$AVDMANAGER' adb='$ADB'"
 if [ ! -x "$EMULATOR" ]; then
   EMULATOR="$(command -v emulator 2>/dev/null || true)"
 fi
-[ -n "$EMULATOR" ] && [ -x "$EMULATOR" ] || fail "emulator binary not found at $ANDROID_HOME/emulator/emulator"
+if [ -z "$EMULATOR" ] || [ ! -x "$EMULATOR" ]; then
+  log "== Installing emulator package =="
+  yes | "$SDKMANAGER" --install emulator 2>&1 | tee -a "$LOG" || true
+  if [ -x "$ANDROID_HOME/emulator/emulator" ]; then
+    EMULATOR="$ANDROID_HOME/emulator/emulator"
+  else
+    EMULATOR="$(command -v emulator 2>/dev/null || true)"
+  fi
+fi
+[ -n "$EMULATOR" ] && [ -x "$EMULATOR" ] || fail "emulator binary not found at $ANDROID_HOME/emulator/emulator (install failed)"
 log "emulator=$EMULATOR"
 
 # ---- System image ----------------------------------------------------------
