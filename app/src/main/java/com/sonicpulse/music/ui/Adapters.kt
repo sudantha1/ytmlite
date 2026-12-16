@@ -593,10 +593,10 @@ class HomeFeedAdapter(
             return CardVH(view) { pos ->
                 when (val item = currentList.getOrNull(pos)) {
                     is CarouselItem.Song -> {
-                        val songsOnly = currentList.filterIsInstance<CarouselItem.Song>().map { it.song }
-                        // Keep the clicked item aligned with the exact row in this section's queue;
-                        // searching by videoId selects the wrong duplicate track.
-                        onSongClick(songsOnly, item.idx)
+                        // Use the immutable queue snapshot and source index captured when this
+                        // section was bound. Rebuilding from currentList can mismatch rows after
+                        // a continuation page updates a nested ListAdapter during a click.
+                        if (item.idx in item.allSongs.indices) onSongClick(item.allSongs, item.idx)
                     }
                     is CarouselItem.Card -> onCollectionClick(item.card)
                     null -> Unit
@@ -659,8 +659,8 @@ class HomeFeedAdapter(
             private val CAROUSEL_DIFF = object : DiffUtil.ItemCallback<CarouselItem>() {
                 override fun areItemsTheSame(oldItem: CarouselItem, newItem: CarouselItem): Boolean =
                     when {
-                        oldItem is CarouselItem.Song && newItem is CarouselItem.Song ->
-                            oldItem.song.videoId == newItem.song.videoId
+                    oldItem is CarouselItem.Song && newItem is CarouselItem.Song ->
+                        oldItem.idx == newItem.idx && oldItem.song.videoId == newItem.song.videoId
                         oldItem is CarouselItem.Card && newItem is CarouselItem.Card ->
                             oldItem.card.browseId == newItem.card.browseId
                         else -> false
@@ -677,13 +677,24 @@ class HomeFeedAdapter(
         private const val TYPE_SECTION = 1
         private const val TYPE_FOOTER = 2
 
+        // Titles are not unique in YouTube Music (for example repeated mixes or shelves
+        // from continuation pages). Include actual contents so RecyclerView never binds
+        // a click from one shelf to the neighboring shelf that happens to share a title.
+        private fun sectionIdentity(section: HomeSection): String = buildString {
+            append(section.title)
+            append('|')
+            section.songs.forEach { append(it.videoId).append(',') }
+            append('|')
+            section.cards.forEach { append(it.browseId).append(',') }
+        }
+
         private val DIFF = object : DiffUtil.ItemCallback<HomeFeedRow>() {
             override fun areItemsTheSame(oldItem: HomeFeedRow, newItem: HomeFeedRow): Boolean =
                 when {
                     oldItem is HomeFeedRow.SpeedDial && newItem is HomeFeedRow.SpeedDial -> true
                     oldItem is HomeFeedRow.LoadingFooter && newItem is HomeFeedRow.LoadingFooter -> true
                     oldItem is HomeFeedRow.Section && newItem is HomeFeedRow.Section ->
-                        oldItem.section.title == newItem.section.title
+                        sectionIdentity(oldItem.section) == sectionIdentity(newItem.section)
                     else -> false
                 }
 
