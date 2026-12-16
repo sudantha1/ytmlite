@@ -72,6 +72,7 @@ class SabrInputStream(
     private val readTimeoutMs: Long = DEFAULT_READ_TIMEOUT_MS,
     private val seekPrerollMs: Long = DEFAULT_SEEK_PREROLL_MS,
     tempDirectory: File,
+    private val onCompleteCacheFile: (((File) -> Boolean) -> Boolean)? = null,
 ) : InputStream(), SeekableMediaSource {
 
     private val stateLock = Object()
@@ -79,6 +80,7 @@ class SabrInputStream(
     private val cacheCommitLock = Any()
     private var backing = CacheBacking(tempDirectory, mediaSize)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val committedToDisk = AtomicBoolean(false)
 
     private var playbackPositionMs = 0L
 
@@ -132,7 +134,7 @@ class SabrInputStream(
             try {
                 streamFactory(initialPlayerTimeMs) { synchronized(playbackPositionLock) { playbackPositionMs } }
                     .collect { append(generation, it) }
-                synchronized(stateLock) {
+                val shouldCommit = synchronized(stateLock) {
                     if (closed || producerGeneration != generation) return@launch
                     val lastMediaEndMs = cachedChunkEndTimes.values.maxOrNull()
                     val minComplete = expectedDurationMs?.minus(EARLY_END_TOLERANCE_MS)?.coerceAtLeast(0L)
@@ -141,11 +143,40 @@ class SabrInputStream(
                     }
                     completed = true
                     stateLock.notifyAll()
+                    failure == null && isFullyCached()
                 }
+                if (shouldCommit) commitCompleteToDiskCache()
             } catch (cancelled: CancellationException) {
                 recordFailure(generation, cancelled)
             } catch (error: Throwable) {
                 recordFailure(generation, error)
+            }
+        }
+    }
+
+    private fun commitCompleteToDiskCache() {
+        val size = mediaSize ?: return
+        val commitFn = onCompleteCacheFile ?: return
+        if (size <= 8_192L || !committedToDisk.compareAndSet(false, true)) return
+        commitFn { dest ->
+            try {
+                dest.outputStream().buffered().use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    var pos = 0L
+                    while (pos < size) {
+                        val count = minOf(buf.size.toLong(), size - pos).toInt()
+                        synchronized(backing) {
+                            if (closed) return@commitFn false
+                            backing.data.seek(pos)
+                            backing.data.readFully(buf, 0, count)
+                        }
+                        out.write(buf, 0, count)
+                        pos += count
+                    }
+                }
+                true
+            } catch (_: Exception) {
+                false
             }
         }
     }
@@ -263,7 +294,7 @@ class SabrInputStream(
                 cache.data.write(chunk.data)
             }
         }
-        synchronized(stateLock) {
+        val becameFull = synchronized(stateLock) {
             if (closed || producerGeneration != generation) return
             receivedMedia = true
             cachedRanges.addMergedRange(chunk.startRange until endRangeExclusive)
@@ -273,11 +304,12 @@ class SabrInputStream(
                 cachedChunkEndTimes[endRangeExclusive] = startMs + durationMs
             }
             cachedChunkEndTimes.keys.retainAll(cachedRanges.map { it.last + 1L }.toSet())
-            if (mediaSize != null && isFullyCached()) {
-                completed = true
-            }
+            val full = mediaSize != null && isFullyCached()
+            if (full) completed = true
             stateLock.notifyAll()
+            full
         }
+        if (becameFull) commitCompleteToDiskCache()
     }
 
     private fun isFullyCached(): Boolean {
@@ -333,7 +365,7 @@ class SabrInputStream(
     companion object {
         const val DEFAULT_SEEK_PREROLL_MS = 10_000L
         private const val DEFAULT_STARTUP_TIMEOUT_MS = 15_000L
-        private const val DEFAULT_READ_TIMEOUT_MS = 90_000L
+        private const val DEFAULT_READ_TIMEOUT_MS = 30_000L
         private const val EARLY_END_TOLERANCE_MS = 2_000L
     }
 }

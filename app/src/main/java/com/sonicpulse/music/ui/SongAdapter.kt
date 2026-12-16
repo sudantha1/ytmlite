@@ -6,48 +6,54 @@ import android.view.ViewGroup
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.TextView
+import androidx.recyclerview.widget.DiffUtil
+import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import coil.load
 import coil.transform.RoundedCornersTransformation
 import com.sonicpulse.music.R
 import com.sonicpulse.music.data.SongItem
 
+data class SongRowUi(
+    val song: SongItem,
+    val isFavorite: Boolean
+)
+
 class SongAdapter(
     private val onClick: (List<SongItem>, Int) -> Unit,
     private val onFavoriteClick: (SongItem) -> Unit
-) : RecyclerView.Adapter<SongAdapter.SongViewHolder>() {
+) : ListAdapter<SongRowUi, SongAdapter.SongViewHolder>(DIFF) {
 
-    private val items = mutableListOf<SongItem>()
-    private var favoriteUrls: Set<String> = emptySet()
-
-    fun submitList(newItems: List<SongItem>, favUrls: Set<String>) {
-        items.clear()
-        items.addAll(newItems)
-        favoriteUrls = favUrls
-        notifyDataSetChanged()
+    fun submitSongs(newItems: List<SongItem>, favUrls: Set<String>) {
+        submitList(newItems.map { SongRowUi(it, favUrls.contains(it.url)) })
     }
 
     fun updateFavorites(favUrls: Set<String>) {
-        favoriteUrls = favUrls
-        notifyDataSetChanged()
+        val updated = currentList.map { row ->
+            val fav = favUrls.contains(row.song.url)
+            if (row.isFavorite == fav) row else row.copy(isFavorite = fav)
+        }
+        submitList(updated)
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): SongViewHolder {
-        val view = LayoutInflater.from(parent.context)
-            .inflate(R.layout.item_song, parent, false)
+        val view = LayoutInflater.from(parent.context).inflate(R.layout.item_song, parent, false)
         return SongViewHolder(
             itemView = view,
-            onPositionClick = { pos -> onClick(items.toList(), pos) },
-            onFavPositionClick = { pos -> onFavoriteClick(items[pos]) }
+            onPositionClick = { pos ->
+                val songs = currentList.map { it.song }
+                if (pos in songs.indices) onClick(songs, pos)
+            },
+            onFavPositionClick = { pos ->
+                currentList.getOrNull(pos)?.let { onFavoriteClick(it.song) }
+            }
         )
     }
 
     override fun onBindViewHolder(holder: SongViewHolder, position: Int) {
-        val song = items[position]
-        holder.bind(song, favoriteUrls.contains(song.url))
+        val row = getItem(position)
+        holder.bind(row.song, row.isFavorite)
     }
-
-    override fun getItemCount(): Int = items.size
 
     class SongViewHolder(
         itemView: View,
@@ -67,7 +73,12 @@ class SongAdapter(
             }
             btnFav.setOnClickListener {
                 val pos = bindingAdapterPosition
-                if (pos != RecyclerView.NO_POSITION) onFavPositionClick(pos)
+                if (pos != RecyclerView.NO_POSITION) {
+                    it.animate().scaleX(1.22f).scaleY(1.22f).setDuration(90).withEndAction {
+                        it.animate().scaleX(1f).scaleY(1f).setDuration(110).start()
+                    }.start()
+                    onFavPositionClick(pos)
+                }
             }
         }
 
@@ -103,6 +114,16 @@ class SongAdapter(
             } else {
                 "%d:%02d".format(mins, secs)
             }
+        }
+    }
+
+    companion object {
+        private val DIFF = object : DiffUtil.ItemCallback<SongRowUi>() {
+            override fun areItemsTheSame(oldItem: SongRowUi, newItem: SongRowUi): Boolean =
+                oldItem.song.videoId == newItem.song.videoId
+
+            override fun areContentsTheSame(oldItem: SongRowUi, newItem: SongRowUi): Boolean =
+                oldItem == newItem
         }
     }
 }

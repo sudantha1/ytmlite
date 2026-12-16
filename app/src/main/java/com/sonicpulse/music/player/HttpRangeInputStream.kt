@@ -62,6 +62,8 @@ class HttpRangeInputStream(
     private val prefetchAhead: Boolean = true,
     private val targetRequestDurationMs: Long? = 10_000L,
     private val renewUrl: (suspend () -> Pair<String, Map<String, String>>?)? = null,
+    private val tempDirectory: java.io.File? = null,
+    private val onCompleteCacheFile: ((java.io.File) -> Unit)? = null,
 ) : InputStream(), SeekableMediaSource {
 
     private class MediaRequest(
@@ -86,6 +88,13 @@ class HttpRangeInputStream(
     private var hasFetchedChunk = false
     private var prefetchJob: Job? = null
     private val activeCalls = mutableSetOf<Call>()
+
+    // Lightweight sequential disk capture so Direct tracks populate DirectAudioCache once complete
+    private val captureLock = Any()
+    private var captureFile: java.io.File? = null
+    private var captureRaf: java.io.RandomAccessFile? = null
+    private var captureWrittenEnd: Long = 0L
+    private var captureCommitted = false
 
     @Volatile
     private var closed = false
@@ -200,6 +209,12 @@ class HttpRangeInputStream(
             activeChunkBytes = byteArrayOf()
             activeChunkStart = -1L
         }
+        synchronized(captureLock) {
+            runCatching { captureRaf?.close() }
+            captureRaf = null
+            runCatching { captureFile?.delete() }
+            captureFile = null
+        }
     }
 
     private suspend fun getOrDownloadChunk(
@@ -300,6 +315,53 @@ class HttpRangeInputStream(
                 val it = chunkCache.entries.iterator()
                 it.next()
                 it.remove()
+            }
+        }
+        captureSequentialChunk(start, bytes)
+    }
+
+    private fun captureSequentialChunk(start: Long, bytes: ByteArray) {
+        val dir = tempDirectory ?: return
+        val callback = onCompleteCacheFile ?: return
+        val total = mediaSizeValue
+        if (total <= 8_192L || total > 32L * 1024L * 1024L || bytes.isEmpty()) return
+        synchronized(captureLock) {
+            if (closed || captureCommitted) return
+            // Only write if this chunk extends our contiguous prefix from byte 0
+            if (start > captureWrittenEnd) return
+            val chunkEnd = start + bytes.size
+            if (chunkEnd <= captureWrittenEnd) return
+            try {
+                if (captureRaf == null) {
+                    val file = java.io.File.createTempFile("sp_http_cache_", ".tmp", dir)
+                    captureFile = file
+                    captureRaf = java.io.RandomAccessFile(file, "rw")
+                }
+                val raf = captureRaf ?: return
+                val offsetInChunk = (captureWrittenEnd - start).toInt().coerceAtLeast(0)
+                val lenToWrite = bytes.size - offsetInChunk
+                if (lenToWrite > 0) {
+                    raf.seek(captureWrittenEnd)
+                    raf.write(bytes, offsetInChunk, lenToWrite)
+                    captureWrittenEnd += lenToWrite
+                }
+                if (captureWrittenEnd >= total) {
+                    captureCommitted = true
+                    runCatching { raf.close() }
+                    captureRaf = null
+                    val doneFile = captureFile
+                    captureFile = null
+                    if (doneFile != null) {
+                        runCatching { callback(doneFile) }
+                        runCatching { doneFile.delete() }
+                    }
+                }
+            } catch (_: Exception) {
+                runCatching { captureRaf?.close() }
+                captureRaf = null
+                runCatching { captureFile?.delete() }
+                captureFile = null
+                captureCommitted = true
             }
         }
     }

@@ -3,6 +3,7 @@ package com.sonicpulse.music.player
 import android.app.PendingIntent
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import androidx.annotation.OptIn
@@ -14,11 +15,16 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.HttpDataSource
-import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -29,16 +35,18 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.metrolist.innertubex.sabr.findSabrProtocolException
 import com.sonicpulse.music.MainActivity
-import com.sonicpulse.music.R
 import com.sonicpulse.music.data.AccountPrefs
 import com.sonicpulse.music.data.LibraryDatabase
 import com.sonicpulse.music.data.ResolvedAudioStream
 import com.sonicpulse.music.data.SongItem
 import com.sonicpulse.music.data.SonicPulseEngine
+import com.sonicpulse.music.widget.SonicPulseWidgetProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
@@ -50,22 +58,35 @@ class PlaybackService : MediaSessionService() {
     private lateinit var player: ExoPlayer
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeStreams = ConcurrentHashMap<String, ResolvedAudioStream>()
+    private val streamPool = ActiveStreamPool()
     private val retryCountByVideoId = ConcurrentHashMap<String, Int>()
+
+    private var offloadEnabled = false
+    private var stallWatchdogJob: Job? = null
+    private var watchtimeJob: Job? = null
+    private var reportedStartVideoId: String? = null
 
     override fun onCreate() {
         super.onCreate()
         AccountPrefs.init(applicationContext)
+        DirectAudioCache.init(applicationContext)
         SonicPulseEngine.init(applicationContext)
 
-        val upstreamFactory = SonicPulseDataSource.Factory(applicationContext, activeStreams)
+        val upstreamFactory = SonicPulseDataSource.Factory(
+            applicationContext,
+            activeStreams,
+            streamPool
+        )
+        val mediaSourceFactory = SonicPulseMediaSourceFactory(upstreamFactory)
 
-        val cacheDataSourceFactory = CacheDataSource.Factory()
-            .setCache(AudioCache.get(applicationContext))
-            .setUpstreamDataSourceFactory(upstreamFactory)
-            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-
+        // Fast-start low-RAM buffer settings (prevents 1MB+ silent download stalls)
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(20_000, 50_000, 1_500, 3_000)
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 15_000,
+                /* maxBufferMs = */ 50_000,
+                /* bufferForPlaybackMs = */ 750,
+                /* bufferForPlaybackAfterRebufferMs = */ 2_000
+            )
             .build()
 
         val audioAttributes = AudioAttributes.Builder()
@@ -74,34 +95,73 @@ class PlaybackService : MediaSessionService() {
             .build()
 
         player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(cacheDataSourceFactory))
+            .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
 
-        val offloadPrefs = TrackSelectionParameters.AudioOffloadPreferences.Builder()
-            .setAudioOffloadMode(
-                TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
-            )
-            .setIsGaplessSupportRequired(false)
-            .setIsSpeedChangeSupportRequired(false)
-            .build()
-
-        player.trackSelectionParameters = player.trackSelectionParameters
-            .buildUpon()
-            .setAudioOffloadPreferences(offloadPrefs)
-            .build()
+        applyAudioOffload(enabled = AccountPrefs.audioOffloadFailedBuild != Build.FINGERPRINT)
 
         SleepTimerManager.bindPauseAction {
             player.pause()
         }
 
+        // Catch silent hardware offload sink/codec failures on MIUI/HyperOS/ColorOS/etc.
+        player.addAnalyticsListener(object : AnalyticsListener {
+            override fun onAudioSinkError(
+                eventTime: AnalyticsListener.EventTime,
+                audioSinkError: Exception
+            ) {
+                Log.w(TAG, "AudioSinkError: ${audioSinkError.message}")
+                if (offloadEnabled) {
+                    disableOffloadAndRecover()
+                }
+            }
+
+            override fun onAudioCodecError(
+                eventTime: AnalyticsListener.EventTime,
+                audioCodecError: Exception
+            ) {
+                Log.w(TAG, "AudioCodecError: ${audioCodecError.message}")
+                if (offloadEnabled) {
+                    disableOffloadAndRecover()
+                }
+            }
+        })
+
         player.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                reportedStartVideoId = null
+                watchtimeJob?.cancel()
                 mediaItem?.let { recordHistory(it) }
                 refreshNotificationButtons()
+                syncWidget()
+                if (player.playWhenReady) {
+                    armStallWatchdog()
+                }
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                syncWidget()
+                if (isPlaying) {
+                    scheduleWatchtimeReporting()
+                    armStallWatchdog()
+                } else {
+                    watchtimeJob?.cancel()
+                    if (!player.playWhenReady) {
+                        stallWatchdogJob?.cancel()
+                    }
+                }
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (playWhenReady) {
+                    armStallWatchdog()
+                } else {
+                    stallWatchdogJob?.cancel()
+                }
             }
 
             override fun onRepeatModeChanged(repeatMode: Int) {
@@ -109,17 +169,35 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_READY) {
-                    val mediaId = player.currentMediaItem?.mediaId ?: return
-                    val videoId = SongItem.extractVideoId(mediaId)
-                    retryCountByVideoId.remove(videoId)
-                    activeStreams[videoId]?.let { stream ->
-                        SonicPulseEngine.streamResolver.reportPlaybackSuccess(stream.profileId)
+                when (playbackState) {
+                    Player.STATE_READY -> {
+                        val mediaId = player.currentMediaItem?.mediaId ?: return
+                        val videoId = SongItem.extractVideoId(mediaId)
+                        retryCountByVideoId.remove(videoId)
+                        activeStreams[videoId]?.let { stream ->
+                            SonicPulseEngine.streamResolver.reportPlaybackSuccess(stream.profileId)
+                            reportPlaybackStartIfNeeded(stream)
+                        }
+                        if (player.playWhenReady) {
+                            armStallWatchdog()
+                        }
+                    }
+
+                    Player.STATE_BUFFERING -> {
+                        if (player.playWhenReady) {
+                            armStallWatchdog()
+                        }
+                    }
+
+                    Player.STATE_IDLE, Player.STATE_ENDED -> {
+                        stallWatchdogJob?.cancel()
+                        watchtimeJob?.cancel()
                     }
                 }
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                stallWatchdogJob?.cancel()
                 handlePlayerError(error)
             }
         })
@@ -160,7 +238,8 @@ class PlaybackService : MediaSessionService() {
                         if (item != null) {
                             val song = mediaItemToSong(item)
                             serviceScope.launch {
-                                LibraryDatabase.get(applicationContext).toggleFavorite(song)
+                                val liked = LibraryDatabase.get(applicationContext).toggleFavorite(song)
+                                runCatching { SonicPulseEngine.syncLikeToYouTube(song.videoId, liked) }
                                 withContext(Dispatchers.Main) {
                                     refreshNotificationButtons()
                                 }
@@ -192,6 +271,159 @@ class PlaybackService : MediaSessionService() {
             .build()
 
         refreshNotificationButtons()
+        syncWidget()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_WIDGET_PLAY_PAUSE -> {
+                if (player.mediaItemCount > 0) {
+                    if (player.isPlaying) player.pause() else player.play()
+                } else {
+                    val launch = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    startActivity(launch)
+                }
+            }
+            ACTION_WIDGET_NEXT -> if (player.hasNextMediaItem()) player.seekToNextMediaItem()
+            ACTION_WIDGET_PREV -> if (player.hasPreviousMediaItem()) player.seekToPreviousMediaItem() else player.seekTo(0L)
+        }
+        return super.onStartCommand(intent, flags, startId)
+    }
+
+    private fun applyAudioOffload(enabled: Boolean) {
+        offloadEnabled = enabled
+        val mode = if (enabled) {
+            TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
+        } else {
+            TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
+        }
+        val offloadPrefs = TrackSelectionParameters.AudioOffloadPreferences.Builder()
+            .setAudioOffloadMode(mode)
+            .setIsGaplessSupportRequired(false)
+            .setIsSpeedChangeSupportRequired(false)
+            .build()
+        player.trackSelectionParameters = player.trackSelectionParameters
+            .buildUpon()
+            .setAudioOffloadPreferences(offloadPrefs)
+            .build()
+    }
+
+    private fun disableOffloadAndRecover() {
+        AccountPrefs.audioOffloadFailedBuild = Build.FINGERPRINT
+        applyAudioOffload(enabled = false)
+        val idx = player.currentMediaItemIndex
+        val pos = player.currentPosition.coerceAtLeast(0L)
+        if (idx >= 0 && player.mediaItemCount > 0) {
+            player.seekTo(idx, pos)
+            player.prepare()
+            player.play()
+        }
+    }
+
+    /**
+     * Watches only during active start/buffering transitions — immediately exits once audio
+     * position advances smoothly (zero polling overhead during normal playback or pause).
+     * Fixes the "downloads from YouTube (speed spikes) yet never plays" stall!
+     */
+    private fun armStallWatchdog() {
+        stallWatchdogJob?.cancel()
+        val item = player.currentMediaItem ?: return
+        val videoId = SongItem.extractVideoId(item.mediaId)
+        val startPos = player.currentPosition
+        val startIndex = player.currentMediaItemIndex
+
+        stallWatchdogJob = serviceScope.launch(Dispatchers.Main) {
+            delay(1_500L)
+            if (player.currentMediaItem?.mediaId != item.mediaId || !player.playWhenReady) return@launch
+            if (player.isPlaying && player.currentPosition > startPos + 250L) return@launch
+
+            // Give network/SABR up to 9s total to advance playback before declaring a stall
+            delay(7_500L)
+            if (player.currentMediaItem?.mediaId != item.mediaId || !player.playWhenReady) return@launch
+            val advanced = player.currentPosition > startPos + 250L
+            if (advanced) return@launch
+
+            val isStuckBuffering = player.playbackState == Player.STATE_BUFFERING
+            val isSilentPlayingStall = player.playbackState == Player.STATE_READY && player.isPlaying
+            if (!isStuckBuffering && !isSilentPlayingStall) return@launch
+
+            Log.w(
+                TAG,
+                "Playback stall detected for $videoId (state=${player.playbackState}, pos=${player.currentPosition}, offload=$offloadEnabled)"
+            )
+
+            // 1. If playing silently at STATE_READY with hardware offload, disable offload first!
+            if (isSilentPlayingStall && offloadEnabled) {
+                disableOffloadAndRecover()
+                return@launch
+            }
+
+            // 2. Otherwise evict pooled stream, penalize stuck client, and switch to next InnerTubeX client
+            val attempts = (retryCountByVideoId[videoId] ?: 0) + 1
+            if (attempts > MAX_CLIENT_RETRIES) return@launch
+            retryCountByVideoId[videoId] = attempts
+
+            val failedStream = activeStreams[videoId]
+            withContext(Dispatchers.IO) {
+                streamPool.evict(videoId)
+                DirectAudioCache.evict(videoId)
+                SonicPulseEngine.streamResolver.reportPlaybackFailure(
+                    videoId = videoId,
+                    clientName = failedStream?.clientName,
+                    profileId = failedStream?.profileId,
+                    httpStatus = null,
+                    isSabrAttestation = failedStream?.isSabr == true
+                )
+            }
+
+            if (player.currentMediaItem?.mediaId == item.mediaId && player.playWhenReady) {
+                player.seekTo(startIndex, startPos.coerceAtLeast(0L))
+                player.prepare()
+                player.play()
+            }
+        }
+    }
+
+    private fun reportPlaybackStartIfNeeded(stream: ResolvedAudioStream) {
+        if (!AccountPrefs.isLoggedIn()) return
+        if (reportedStartVideoId == stream.videoId) return
+        reportedStartVideoId = stream.videoId
+        serviceScope.launch {
+            runCatching { SonicPulseEngine.reportPlaybackStart(stream) }
+        }
+    }
+
+    private fun scheduleWatchtimeReporting() {
+        watchtimeJob?.cancel()
+        if (!AccountPrefs.isLoggedIn()) return
+        val item = player.currentMediaItem ?: return
+        val videoId = SongItem.extractVideoId(item.mediaId)
+        val startMs = player.currentPosition.coerceAtLeast(0L)
+        watchtimeJob = serviceScope.launch {
+            delay(10_000L)
+            val stream = activeStreams[videoId] ?: return@launch
+            val currentPosMs = withContext(Dispatchers.Main) {
+                if (player.currentMediaItem?.mediaId == item.mediaId && player.isPlaying) {
+                    player.currentPosition
+                } else {
+                    -1L
+                }
+            }
+            if (currentPosMs > startMs) {
+                val startSec = String.format(java.util.Locale.US, "%.1f", startMs / 1000.0)
+                val endSec = String.format(java.util.Locale.US, "%.1f", currentPosMs / 1000.0)
+                runCatching {
+                    SonicPulseEngine.reportWatchtime(
+                        stream = stream,
+                        startTimeSec = startSec,
+                        endTimeSec = endSec,
+                        currentMediaTimeSec = endSec,
+                        realTimeSec = "10.0",
+                        final = false
+                    )
+                }
+            }
+        }
     }
 
     private fun handlePlayerError(error: PlaybackException) {
@@ -228,6 +460,8 @@ class PlaybackService : MediaSessionService() {
         val failedStream = activeStreams[videoId]
 
         serviceScope.launch {
+            streamPool.evict(videoId)
+            DirectAudioCache.evict(videoId)
             SonicPulseEngine.streamResolver.reportPlaybackFailure(
                 videoId = videoId,
                 clientName = failedStream?.clientName,
@@ -235,8 +469,6 @@ class PlaybackService : MediaSessionService() {
                 httpStatus = httpCode,
                 isSabrAttestation = isSabrAttestation
             )
-            // Evict any partial cached entry if 403 / SABR error happened
-            runCatching { AudioCache.get(applicationContext).removeResource(currentItem.mediaId) }
             withContext(Dispatchers.Main) {
                 if (player.currentMediaItem?.mediaId == currentItem.mediaId) {
                     val resumePos = player.currentPosition.coerceAtLeast(0L)
@@ -258,6 +490,18 @@ class PlaybackService : MediaSessionService() {
                 }
             }
             .firstOrNull()
+
+    private fun syncWidget() {
+        val item = player.currentMediaItem
+        val meta = item?.mediaMetadata
+        SonicPulseWidgetProvider.updateAllWidgets(
+            context = applicationContext,
+            title = meta?.title?.toString().orEmpty(),
+            artist = meta?.artist?.toString().orEmpty(),
+            artUrl = meta?.artworkUri?.toString(),
+            isPlaying = player.isPlaying
+        )
+    }
 
     private fun refreshNotificationButtons() {
         val session = mediaSession ?: return
@@ -325,7 +569,10 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         SleepTimerManager.bindPauseAction(null)
+        stallWatchdogJob?.cancel()
+        watchtimeJob?.cancel()
         serviceScope.cancel()
+        streamPool.closeAll()
         mediaSession?.run {
             player.release()
             release()
@@ -336,13 +583,63 @@ class PlaybackService : MediaSessionService() {
 
     companion object {
         private const val TAG = "PlaybackService"
-        private const val MAX_CLIENT_RETRIES = 3
+        private const val MAX_CLIENT_RETRIES = 4
         const val ACTION_TOGGLE_FAVORITE = "com.sonicpulse.music.ACTION_TOGGLE_FAVORITE"
         const val ACTION_TOGGLE_REPEAT = "com.sonicpulse.music.ACTION_TOGGLE_REPEAT"
         const val ACTION_REFRESH_CONTROLS = "com.sonicpulse.music.ACTION_REFRESH_CONTROLS"
 
+        const val ACTION_WIDGET_PLAY_PAUSE = "com.sonicpulse.music.WIDGET_PLAY_PAUSE"
+        const val ACTION_WIDGET_NEXT = "com.sonicpulse.music.WIDGET_NEXT"
+        const val ACTION_WIDGET_PREV = "com.sonicpulse.music.WIDGET_PREV"
+
         val CMD_TOGGLE_FAVORITE = SessionCommand(ACTION_TOGGLE_FAVORITE, Bundle.EMPTY)
         val CMD_TOGGLE_REPEAT = SessionCommand(ACTION_TOGGLE_REPEAT, Bundle.EMPTY)
         val CMD_REFRESH_CONTROLS = SessionCommand(ACTION_REFRESH_CONTROLS, Bundle.EMPTY)
+    }
+}
+
+/**
+ * Routes Direct & SABR streams through ProgressiveMediaSource with 64 KB backpressure checks
+ * (matching Metrolist's ExoPlaybackPlayer) while keeping HLS (.m3u8) on DefaultMediaSourceFactory.
+ */
+@OptIn(UnstableApi::class)
+private class SonicPulseMediaSourceFactory(
+    dataSourceFactory: DataSource.Factory
+) : MediaSource.Factory {
+
+    private val progressiveFactory = ProgressiveMediaSource.Factory(dataSourceFactory)
+        .setContinueLoadingCheckIntervalBytes(65_536)
+
+    private val defaultFactory = DefaultMediaSourceFactory(dataSourceFactory)
+
+    override fun setDrmSessionManagerProvider(
+        drmSessionManagerProvider: DrmSessionManagerProvider
+    ): MediaSource.Factory {
+        progressiveFactory.setDrmSessionManagerProvider(drmSessionManagerProvider)
+        defaultFactory.setDrmSessionManagerProvider(drmSessionManagerProvider)
+        return this
+    }
+
+    override fun setLoadErrorHandlingPolicy(
+        loadErrorHandlingPolicy: LoadErrorHandlingPolicy
+    ): MediaSource.Factory {
+        progressiveFactory.setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+        defaultFactory.setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+        return this
+    }
+
+    override fun getSupportedTypes(): IntArray = defaultFactory.supportedTypes
+
+    override fun createMediaSource(mediaItem: MediaItem): MediaSource {
+        val local = mediaItem.localConfiguration
+        val uriStr = local?.uri?.toString().orEmpty()
+        val isHls = local?.mimeType == MimeTypes.APPLICATION_M3U8 ||
+            uriStr.contains(".m3u8", ignoreCase = true) ||
+            uriStr.contains("/hls_playlist/", ignoreCase = true)
+        return if (isHls) {
+            defaultFactory.createMediaSource(mediaItem)
+        } else {
+            progressiveFactory.createMediaSource(mediaItem)
+        }
     }
 }

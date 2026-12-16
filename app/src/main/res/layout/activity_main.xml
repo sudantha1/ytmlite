@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/mainRoot"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@color/bg_dark"
@@ -11,7 +12,7 @@
         android:id="@+id/progressBar"
         style="?android:attr/progressBarStyleHorizontal"
         android:layout_width="match_parent"
-        android:layout_height="3dp"
+        android:layout_height="2.5dp"
         android:indeterminate="true"
         android:indeterminateTint="@color/accent_pulse"
         android:visibility="gone" />
@@ -36,7 +37,7 @@
                 android:gravity="center_vertical"
                 android:orientation="horizontal"
                 android:paddingHorizontal="16dp"
-                android:paddingTop="14dp"
+                android:paddingTop="12dp"
                 android:paddingBottom="10dp">
 
                 <TextView
@@ -45,7 +46,7 @@
                     android:layout_weight="1"
                     android:text="Home"
                     android:textColor="@color/text_primary"
-                    android:textSize="24sp"
+                    android:textSize="26sp"
                     android:textStyle="bold" />
 
                 <ImageButton
@@ -53,20 +54,20 @@
                     android:layout_width="40dp"
                     android:layout_height="40dp"
                     android:layout_marginEnd="8dp"
-                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:background="@drawable/bg_glass_circle"
                     android:contentDescription="History"
-                    android:padding="8dp"
+                    android:padding="9dp"
                     android:scaleType="centerInside"
                     android:src="@drawable/ic_history"
                     app:tint="@color/text_primary" />
 
                 <ImageView
                     android:id="@+id/btnHomeAccount"
-                    android:layout_width="36dp"
-                    android:layout_height="36dp"
-                    android:background="@drawable/bg_circle_btn"
+                    android:layout_width="38dp"
+                    android:layout_height="38dp"
+                    android:background="@drawable/bg_glass_circle"
                     android:contentDescription="Account"
-                    android:padding="4dp"
+                    android:padding="5dp"
                     android:scaleType="centerCrop"
                     android:src="@drawable/ic_account" />
             </LinearLayout>
@@ -92,14 +93,20 @@
                 android:textSize="14sp"
                 android:visibility="gone" />
 
-            <!-- Home Feed (Speed Dial + Dynamic Sections) -->
-            <androidx.recyclerview.widget.RecyclerView
-                android:id="@+id/rvHomeFeed"
+            <!-- Pull-to-Refresh Infinite Scroll Home Feed -->
+            <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+                android:id="@+id/swipeRefreshHome"
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
-                android:layout_weight="1"
-                android:clipToPadding="false"
-                android:paddingBottom="16dp" />
+                android:layout_weight="1">
+
+                <androidx.recyclerview.widget.RecyclerView
+                    android:id="@+id/rvHomeFeed"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:clipToPadding="false"
+                    android:paddingBottom="20dp" />
+            </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
         </LinearLayout>
 
         <!-- SEARCH TAB -->
@@ -110,17 +117,17 @@
             android:orientation="vertical"
             android:visibility="gone">
 
-            <!-- Rounded Pill Search Bar -->
+            <!-- Rounded Glass Pill Search Bar -->
             <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="50dp"
+                android:layout_height="52dp"
                 android:layout_marginHorizontal="16dp"
-                android:layout_marginTop="14dp"
+                android:layout_marginTop="12dp"
                 android:layout_marginBottom="10dp"
-                android:background="@drawable/bg_search_pill"
+                android:background="@drawable/bg_floating_pill"
                 android:gravity="center_vertical"
                 android:orientation="horizontal"
-                android:paddingHorizontal="14dp">
+                android:paddingHorizontal="16dp">
 
                 <ImageView
                     android:layout_width="20dp"
@@ -132,10 +139,10 @@
                     android:id="@+id/etSearch"
                     android:layout_width="0dp"
                     android:layout_height="match_parent"
-                    android:layout_marginHorizontal="10dp"
+                    android:layout_marginHorizontal="12dp"
                     android:layout_weight="1"
                     android:background="@null"
-                    android:hint="Search songs, videos, albums..."
+                    android:hint="Search YouTube Music..."
                     android:imeOptions="actionSearch"
                     android:inputType="text"
                     android:maxLines="1"
@@ -165,7 +172,7 @@
                 android:paddingBottom="8dp"
                 android:visibility="gone" />
 
-            <!-- Recent Searches Header + List -->
+            <!-- Recent Searches + Live Suggestions Container -->
             <LinearLayout
                 android:id="@+id/recentSearchesContainer"
                 android:layout_width="match_parent"
@@ -174,14 +181,16 @@
                 android:orientation="vertical">
 
                 <LinearLayout
+                    android:id="@+id/recentHeaderRow"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
-                    android:paddingHorizontal="16dp"
+                    android:paddingHorizontal="18dp"
                     android:paddingVertical="6dp">
 
                     <TextView
+                        android:id="@+id/tvSearchHeaderLabel"
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
@@ -206,7 +215,9 @@
                     android:id="@+id/rvRecentSearches"
                     android:layout_width="match_parent"
                     android:layout_height="0dp"
-                    android:layout_weight="1" />
+                    android:layout_weight="1"
+                    android:clipToPadding="false"
+                    android:paddingBottom="14dp" />
             </LinearLayout>
 
             <TextView
@@ -225,94 +236,262 @@
                 android:layout_height="0dp"
                 android:layout_weight="1"
                 android:clipToPadding="false"
-                android:paddingBottom="12dp"
+                android:paddingBottom="14dp"
                 android:visibility="gone" />
         </LinearLayout>
 
-        <!-- LIBRARY TAB -->
-        <LinearLayout
+        <!-- LIBRARY TAB (Metrolist M3 Expressive Grid/List + Smart Cards + New Playlist FAB) -->
+        <FrameLayout
             android:id="@+id/libraryContainer"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:orientation="vertical"
             android:visibility="gone">
 
             <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:paddingHorizontal="16dp"
-                android:paddingTop="14dp"
-                android:paddingBottom="10dp">
+                android:layout_height="match_parent"
+                android:orientation="vertical">
+
+                <!-- Library Top Bar -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="16dp"
+                    android:paddingTop="12dp"
+                    android:paddingBottom="8dp">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="Library"
+                        android:textColor="@color/text_primary"
+                        android:textSize="26sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvVersion"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="10dp"
+                        android:textColor="@color/text_muted"
+                        android:textSize="11sp" />
+
+                    <ImageView
+                        android:id="@+id/btnLibraryAccount"
+                        android:layout_width="38dp"
+                        android:layout_height="38dp"
+                        android:background="@drawable/bg_glass_circle"
+                        android:contentDescription="Account"
+                        android:padding="5dp"
+                        android:scaleType="centerCrop"
+                        android:src="@drawable/ic_account" />
+                </LinearLayout>
+
+                <!-- Library Category Filter Chips (All / Playlists / Tracks / Artists / Albums) -->
+                <androidx.recyclerview.widget.RecyclerView
+                    android:id="@+id/rvLibraryFilters"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:clipToPadding="false"
+                    android:paddingHorizontal="12dp"
+                    android:paddingBottom="8dp" />
+
+                <!-- Collapsible In-Library Filter Search Box -->
+                <LinearLayout
+                    android:id="@+id/librarySearchBar"
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp"
+                    android:layout_marginHorizontal="16dp"
+                    android:layout_marginBottom="8dp"
+                    android:background="@drawable/bg_glass_pill_bar"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="14dp"
+                    android:visibility="gone">
+
+                    <ImageView
+                        android:layout_width="18dp"
+                        android:layout_height="18dp"
+                        android:src="@drawable/ic_search"
+                        app:tint="@color/text_secondary" />
+
+                    <EditText
+                        android:id="@+id/etLibrarySearch"
+                        android:layout_width="0dp"
+                        android:layout_height="match_parent"
+                        android:layout_marginHorizontal="10dp"
+                        android:layout_weight="1"
+                        android:background="@null"
+                        android:hint="Filter library..."
+                        android:imeOptions="actionDone"
+                        android:inputType="text"
+                        android:maxLines="1"
+                        android:textColor="@color/text_primary"
+                        android:textColorHint="@color/text_muted"
+                        android:textSize="14sp" />
+
+                    <ImageButton
+                        android:id="@+id/btnCloseLibrarySearch"
+                        android:layout_width="28dp"
+                        android:layout_height="28dp"
+                        android:background="?attr/selectableItemBackgroundBorderless"
+                        android:contentDescription="Close filter"
+                        android:padding="4dp"
+                        android:src="@drawable/ic_close"
+                        app:tint="@color/text_secondary" />
+                </LinearLayout>
+
+                <!-- Metrolist Library Toolbar: Sort Pill, Direction, Search, List/Grid Toggle -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="16dp"
+                    android:paddingBottom="8dp">
+
+                    <LinearLayout
+                        android:id="@+id/btnLibrarySort"
+                        android:layout_width="wrap_content"
+                        android:layout_height="34dp"
+                        android:background="@drawable/bg_glass_pill_bar"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingStart="12dp"
+                        android:paddingEnd="10dp">
+
+                        <TextView
+                            android:id="@+id/tvLibrarySortLabel"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Date added"
+                            android:textColor="@color/text_primary"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+
+                        <ImageView
+                            android:layout_width="16dp"
+                            android:layout_height="16dp"
+                            android:layout_marginStart="4dp"
+                            android:src="@drawable/ic_chevron_down"
+                            app:tint="@color/text_secondary" />
+                    </LinearLayout>
+
+                    <ImageButton
+                        android:id="@+id/btnLibrarySortDir"
+                        android:layout_width="34dp"
+                        android:layout_height="34dp"
+                        android:layout_marginStart="8dp"
+                        android:background="@drawable/bg_glass_circle"
+                        android:contentDescription="Toggle sort direction"
+                        android:padding="7dp"
+                        android:src="@drawable/ic_sort_arrow"
+                        app:tint="@color/text_primary" />
+
+                    <View
+                        android:layout_width="0dp"
+                        android:layout_height="1dp"
+                        android:layout_weight="1" />
+
+                    <ImageButton
+                        android:id="@+id/btnLibrarySearchToggle"
+                        android:layout_width="36dp"
+                        android:layout_height="36dp"
+                        android:layout_marginEnd="6dp"
+                        android:background="@drawable/bg_glass_circle"
+                        android:contentDescription="Filter library"
+                        android:padding="8dp"
+                        android:src="@drawable/ic_search"
+                        app:tint="@color/text_primary" />
+
+                    <ImageButton
+                        android:id="@+id/btnLibraryViewToggle"
+                        android:layout_width="36dp"
+                        android:layout_height="36dp"
+                        android:background="@drawable/bg_glass_circle"
+                        android:contentDescription="Switch Grid or List view"
+                        android:padding="8dp"
+                        android:src="@drawable/ic_list_view"
+                        app:tint="@color/text_primary" />
+                </LinearLayout>
 
                 <TextView
-                    android:layout_width="0dp"
+                    android:id="@+id/tvLibraryStatus"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="Library"
-                    android:textColor="@color/text_primary"
-                    android:textSize="24sp"
-                    android:textStyle="bold" />
+                    android:gravity="center"
+                    android:padding="24dp"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="14sp"
+                    android:visibility="gone" />
 
-                <TextView
-                    android:id="@+id/tvVersion"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginEnd="10dp"
-                    android:textColor="@color/text_muted"
-                    android:textSize="12sp" />
+                <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+                    android:id="@+id/swipeRefreshLibrary"
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:layout_weight="1">
 
-                <ImageView
-                    android:id="@+id/btnLibraryAccount"
-                    android:layout_width="36dp"
-                    android:layout_height="36dp"
-                    android:background="@drawable/bg_circle_btn"
-                    android:contentDescription="Account"
-                    android:padding="4dp"
-                    android:scaleType="centerCrop"
-                    android:src="@drawable/ic_account" />
+                    <androidx.recyclerview.widget.RecyclerView
+                        android:id="@+id/rvLibrary"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:clipToPadding="false"
+                        android:paddingHorizontal="10dp"
+                        android:paddingBottom="76dp" />
+                </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
             </LinearLayout>
 
-            <androidx.recyclerview.widget.RecyclerView
-                android:id="@+id/rvLibraryFilters"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:clipToPadding="false"
-                android:paddingHorizontal="12dp"
-                android:paddingBottom="8dp" />
+            <!-- Floating "+ New playlist" Expressive Pill FAB -->
+            <LinearLayout
+                android:id="@+id/fabNewPlaylist"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:layout_gravity="bottom|end"
+                android:layout_marginEnd="16dp"
+                android:layout_marginBottom="14dp"
+                android:background="@drawable/bg_fab_pill"
+                android:clickable="true"
+                android:elevation="6dp"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="16dp"
+                android:paddingEnd="18dp">
 
-            <TextView
-                android:id="@+id/tvLibraryStatus"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center"
-                android:padding="24dp"
-                android:textColor="@color/text_secondary"
-                android:textSize="14sp"
-                android:visibility="gone" />
+                <ImageView
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:src="@drawable/ic_add"
+                    app:tint="@color/accent_on_pill" />
 
-            <androidx.recyclerview.widget.RecyclerView
-                android:id="@+id/rvLibrary"
-                android:layout_width="match_parent"
-                android:layout_height="0dp"
-                android:layout_weight="1"
-                android:clipToPadding="false"
-                android:paddingBottom="12dp" />
-        </LinearLayout>
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:text="New playlist"
+                    android:textColor="@color/accent_on_pill"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+        </FrameLayout>
 
     </FrameLayout>
 
-    <!-- Floating Pill Mini-Player (above Bottom Navigation) -->
+    <!-- Floating Frosted Glass Pill Mini-Player -->
     <LinearLayout
         android:id="@+id/miniPlayer"
         android:layout_width="match_parent"
-        android:layout_height="64dp"
+        android:layout_height="66dp"
         android:layout_marginHorizontal="10dp"
         android:layout_marginBottom="8dp"
         android:background="@drawable/bg_floating_pill"
         android:clickable="true"
-        android:elevation="6dp"
+        android:elevation="8dp"
         android:focusable="true"
         android:gravity="center_vertical"
         android:orientation="horizontal"
@@ -322,14 +501,14 @@
 
         <ImageView
             android:id="@+id/ivMiniThumb"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
+            android:layout_width="46dp"
+            android:layout_height="46dp"
             android:scaleType="centerCrop" />
 
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="10dp"
+            android:layout_marginStart="12dp"
             android:layout_marginEnd="6dp"
             android:layout_weight="1"
             android:orientation="vertical">
@@ -367,16 +546,15 @@
 
         <ImageButton
             android:id="@+id/btnMiniPlayPause"
-            android:layout_width="42dp"
-            android:layout_height="42dp"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
             android:layout_marginHorizontal="4dp"
-            android:background="@drawable/bg_circle_btn"
-            android:backgroundTint="@color/accent_pulse"
+            android:background="@drawable/bg_play_rect"
             android:contentDescription="Play or Pause"
-            android:padding="9dp"
+            android:padding="10dp"
             android:scaleType="centerInside"
             android:src="@drawable/ic_pause"
-            app:tint="#FFFFFF" />
+            app:tint="@color/accent_on_pill" />
 
         <ImageButton
             android:id="@+id/btnMiniNext"

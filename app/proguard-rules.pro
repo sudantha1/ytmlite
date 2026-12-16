@@ -12,6 +12,10 @@
     @android.webkit.JavascriptInterface <methods>;
 }
 
+# Keep AppWidgetProvider & Palette
+-keep class com.sonicpulse.music.widget.SonicPulseWidgetProvider { *; }
+-keep class androidx.palette.graphics.** { *; }
+
 # kotlinx.serialization
 -keepattributes RuntimeVisibleAnnotations,AnnotationDefault
 -dontnote kotlinx.serialization.AnnotationsKt

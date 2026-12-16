@@ -1,0 +1,57 @@
+# SonicPulse ART Baseline Profile (compiled into assets/dexopt/baseline.prof)
+# Hot startup, RecyclerView scrolling, audio streaming, and InnerTubeX paths.
+
+HSPLcom/sonicpulse/music/SonicPulseApp;->**(**)**
+HSPLcom/sonicpulse/music/MainActivity;->**(**)**
+HSPLcom/sonicpulse/music/MainActivity$**;->**(**)**
+HSPLcom/sonicpulse/music/ui/NowPlayingActivity;->**(**)**
+HSPLcom/sonicpulse/music/ui/NowPlayingActivity$**;->**(**)**
+HSPLcom/sonicpulse/music/ui/SongAdapter;->**(**)**
+HSPLcom/sonicpulse/music/ui/SongAdapter$**;->**(**)**
+HSPLcom/sonicpulse/music/ui/ChipAdapter;->**(**)**
+HSPLcom/sonicpulse/music/ui/HomeFeedAdapter;->**(**)**
+HSPLcom/sonicpulse/music/ui/HomeFeedAdapter$**;->**(**)**
+HSPLcom/sonicpulse/music/ui/LibraryAdapter;->**(**)**
+HSPLcom/sonicpulse/music/ui/LibraryAdapter$**;->**(**)**
+HSPLcom/sonicpulse/music/ui/SearchResultAdapter;->**(**)**
+HSPLcom/sonicpulse/music/ui/SearchSuggestionAdapter;->**(**)**
+HSPLcom/sonicpulse/music/data/AccountPrefs;->**(**)**
+HSPLcom/sonicpulse/music/data/NetworkClient;->**(**)**
+HSPLcom/sonicpulse/music/data/LibraryDatabase;->**(**)**
+HSPLcom/sonicpulse/music/data/SonicPulseEngine;->**(**)**
+HSPLcom/sonicpulse/music/data/StreamResolver;->**(**)**
+HSPLcom/sonicpulse/music/data/AuthManager;->**(**)**
+HSPLcom/sonicpulse/music/player/PlaybackService;->**(**)**
+HSPLcom/sonicpulse/music/player/SonicPulseDataSource;->**(**)**
+HSPLcom/sonicpulse/music/player/DirectAudioCache;->**(**)**
+HSPLcom/sonicpulse/music/player/HttpRangeInputStream;->**(**)**
+HSPLcom/sonicpulse/music/player/SabrInputStream;->**(**)**
+HSPLcom/sonicpulse/music/widget/SonicPulseWidgetProvider;->**(**)**
+
+# AndroidX RecyclerView, ViewPager2, SplashScreen, SwipeRefresh, Palette
+PLandroidx/recyclerview/widget/RecyclerView;->**(**)**
+PLandroidx/recyclerview/widget/LinearLayoutManager;->**(**)**
+PLandroidx/recyclerview/widget/GridLayoutManager;->**(**)**
+PLandroidx/recyclerview/widget/ListAdapter;->**(**)**
+PLandroidx/recyclerview/widget/AsyncListDiffer;->**(**)**
+PLandroidx/recyclerview/widget/DiffUtil;->**(**)**
+PLandroidx/viewpager2/widget/ViewPager2;->**(**)**
+PLandroidx/swiperefreshlayout/widget/SwipeRefreshLayout;->**(**)**
+PLandroidx/core/splashscreen/SplashScreen;->**(**)**
+PLandroidx/palette/graphics/Palette;->**(**)**
+
+# Media3 ExoPlayer & MediaSession
+PLandroidx/media3/exoplayer/ExoPlayerImpl;->**(**)**
+PLandroidx/media3/exoplayer/ExoPlayerImplInternal;->**(**)**
+PLandroidx/media3/exoplayer/source/ProgressiveMediaSource;->**(**)**
+PLandroidx/media3/exoplayer/source/ProgressiveMediaPeriod;->**(**)**
+PLandroidx/media3/exoplayer/audio/DefaultAudioSink;->**(**)**
+PLandroidx/media3/session/MediaController;->**(**)**
+PLandroidx/media3/session/MediaSession;->**(**)**
+
+# Coil, OkHttp, Ktor, InnerTubeX
+PLcoil/RealImageLoader;->**(**)**
+PLokhttp3/OkHttpClient;->**(**)**
+PLokhttp3/internal/connection/RealCall;->**(**)**
+PLcom/metrolist/innertubex/InnerTube;->**(**)**
+PLcom/metrolist/innertubex/extraction/InnerTubeExtractor;->**(**)**

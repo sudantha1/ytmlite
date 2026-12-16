@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import java.util.UUID
 
 class LibraryDatabase private constructor(context: Context) :
     SQLiteOpenHelper(context.applicationContext, "sonicpulse_library.db", null, DB_VERSION) {
@@ -29,16 +30,24 @@ class LibraryDatabase private constructor(context: Context) :
                 artist TEXT NOT NULL,
                 thumbnail_url TEXT,
                 duration_sec INTEGER NOT NULL,
-                played_at INTEGER NOT NULL
+                played_at INTEGER NOT NULL,
+                play_count INTEGER NOT NULL DEFAULT 1
             )
             """.trimIndent()
         )
         createSearchHistoryTable(db)
+        createLocalPlaylistsTables(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
             createSearchHistoryTable(db)
+        }
+        if (oldVersion < 3) {
+            runCatching {
+                db.execSQL("ALTER TABLE history ADD COLUMN play_count INTEGER NOT NULL DEFAULT 1")
+            }
+            createLocalPlaylistsTables(db)
         }
     }
 
@@ -48,6 +57,32 @@ class LibraryDatabase private constructor(context: Context) :
             CREATE TABLE IF NOT EXISTS search_history (
                 query TEXT PRIMARY KEY,
                 searched_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+    }
+
+    private fun createLocalPlaylistsTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS local_playlists (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS local_playlist_songs (
+                playlist_id TEXT NOT NULL,
+                url TEXT NOT NULL,
+                title TEXT NOT NULL,
+                artist TEXT NOT NULL,
+                thumbnail_url TEXT,
+                duration_sec INTEGER NOT NULL,
+                added_at INTEGER NOT NULL,
+                PRIMARY KEY (playlist_id, url)
             )
             """.trimIndent()
         )
@@ -100,10 +135,39 @@ class LibraryDatabase private constructor(context: Context) :
         }
     }
 
+    fun upsertRemoteLikedSongs(songs: List<SongItem>) {
+        if (songs.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val now = System.currentTimeMillis()
+            songs.forEachIndexed { idx, song ->
+                val normalizedUrl = SongItem.normalizeUrl(song.url)
+                val values = ContentValues().apply {
+                    put("url", normalizedUrl)
+                    put("title", song.title)
+                    put("artist", song.artist)
+                    put("thumbnail_url", song.thumbnailUrl)
+                    put("duration_sec", song.durationSec)
+                    put("added_at", now - idx * 10L)
+                }
+                db.insertWithOnConflict("favorites", null, values, SQLiteDatabase.CONFLICT_IGNORE)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     fun addToHistory(song: SongItem) {
         if (song.url.isBlank() && song.videoId.isBlank()) return
         val db = writableDatabase
         val normalizedUrl = SongItem.normalizeUrl(song.url)
+        val existingCount = db.rawQuery(
+            "SELECT play_count FROM history WHERE url = ?",
+            arrayOf(normalizedUrl)
+        ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+
         val values = ContentValues().apply {
             put("url", normalizedUrl)
             put("title", song.title)
@@ -111,20 +175,136 @@ class LibraryDatabase private constructor(context: Context) :
             put("thumbnail_url", song.thumbnailUrl)
             put("duration_sec", song.durationSec)
             put("played_at", System.currentTimeMillis())
+            put("play_count", existingCount + 1)
         }
         db.insertWithOnConflict("history", null, values, SQLiteDatabase.CONFLICT_REPLACE)
         db.execSQL(
             """
             DELETE FROM history WHERE url NOT IN (
-                SELECT url FROM history ORDER BY played_at DESC LIMIT 100
+                SELECT url FROM history ORDER BY played_at DESC LIMIT 250
             )
             """.trimIndent()
         )
     }
 
+    fun mergeRemoteHistory(songs: List<SongItem>) {
+        if (songs.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val now = System.currentTimeMillis()
+            songs.forEachIndexed { idx, song ->
+                val normalizedUrl = SongItem.normalizeUrl(song.url)
+                val values = ContentValues().apply {
+                    put("url", normalizedUrl)
+                    put("title", song.title)
+                    put("artist", song.artist)
+                    put("thumbnail_url", song.thumbnailUrl)
+                    put("duration_sec", song.durationSec)
+                    put("played_at", now - idx * 1000L)
+                    put("play_count", 1)
+                }
+                db.insertWithOnConflict("history", null, values, SQLiteDatabase.CONFLICT_IGNORE)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     fun getHistory(): List<SongItem> = querySongs(
         "SELECT url, title, artist, thumbnail_url, duration_sec FROM history ORDER BY played_at DESC"
     )
+
+    fun getTopPlayedSongs(limit: Int = 100): List<SongItem> = querySongs(
+        "SELECT url, title, artist, thumbnail_url, duration_sec FROM history ORDER BY play_count DESC, played_at DESC LIMIT $limit"
+    )
+
+    fun getSongsByVideoIds(videoIds: Collection<String>): List<SongItem> {
+        if (videoIds.isEmpty()) return emptyList()
+        val allKnown = LinkedHashMap<String, SongItem>()
+        for (song in getHistory()) allKnown.putIfAbsent(song.videoId, song)
+        for (song in getFavorites()) allKnown.putIfAbsent(song.videoId, song)
+        return videoIds.mapNotNull { id ->
+            allKnown[id] ?: SongItem.fromVideoId(
+                videoId = id,
+                title = "Cached Track ($id)",
+                artist = "Offline Cache",
+                thumbnailUrl = "https://i.ytimg.com/vi/$id/hqdefault.jpg",
+                durationSec = 0L
+            )
+        }
+    }
+
+    // ---- Local Playlists (offline / signed-out support) ----
+
+    fun createLocalPlaylist(title: String): BrowseCardItem {
+        val id = "LOCAL_PL_${UUID.randomUUID().toString().take(8)}"
+        val values = ContentValues().apply {
+            put("id", id)
+            put("title", title.trim())
+            put("created_at", System.currentTimeMillis())
+        }
+        writableDatabase.insertWithOnConflict("local_playlists", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+        return BrowseCardItem(
+            browseId = id,
+            title = title.trim(),
+            subtitle = "0 songs • Local playlist",
+            thumbnailUrl = null,
+            isAlbum = false
+        )
+    }
+
+    fun getLocalPlaylists(): List<BrowseCardItem> {
+        val list = ArrayList<BrowseCardItem>()
+        readableDatabase.rawQuery(
+            """
+            SELECT p.id, p.title, COUNT(s.url) AS cnt, MAX(s.thumbnail_url) AS thumb
+            FROM local_playlists p
+            LEFT JOIN local_playlist_songs s ON p.id = s.playlist_id
+            GROUP BY p.id
+            ORDER BY p.created_at DESC
+            """.trimIndent(),
+            null
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val id = cursor.getString(0)
+                val title = cursor.getString(1)
+                val count = cursor.getInt(2)
+                val thumb = cursor.getString(3)
+                list.add(
+                    BrowseCardItem(
+                        browseId = id,
+                        title = title,
+                        subtitle = "$count songs • Local",
+                        thumbnailUrl = thumb,
+                        isAlbum = false
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    fun getLocalPlaylistSongs(playlistId: String): List<SongItem> = querySongs(
+        "SELECT url, title, artist, thumbnail_url, duration_sec FROM local_playlist_songs WHERE playlist_id = ? ORDER BY added_at DESC",
+        arrayOf(playlistId)
+    )
+
+    fun addSongToLocalPlaylist(playlistId: String, song: SongItem) {
+        val values = ContentValues().apply {
+            put("playlist_id", playlistId)
+            put("url", SongItem.normalizeUrl(song.url))
+            put("title", song.title)
+            put("artist", song.artist)
+            put("thumbnail_url", song.thumbnailUrl)
+            put("duration_sec", song.durationSec)
+            put("added_at", System.currentTimeMillis())
+        }
+        writableDatabase.insertWithOnConflict("local_playlist_songs", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    // ---- Search History ----
 
     fun addSearchQuery(query: String) {
         val clean = query.trim()
@@ -138,7 +318,7 @@ class LibraryDatabase private constructor(context: Context) :
         db.execSQL(
             """
             DELETE FROM search_history WHERE query NOT IN (
-                SELECT query FROM search_history ORDER BY searched_at DESC LIMIT 25
+                SELECT query FROM search_history ORDER BY searched_at DESC LIMIT 30
             )
             """.trimIndent()
         )
@@ -147,7 +327,7 @@ class LibraryDatabase private constructor(context: Context) :
     fun getRecentSearches(): List<String> {
         val list = ArrayList<String>()
         readableDatabase.rawQuery(
-            "SELECT query FROM search_history ORDER BY searched_at DESC LIMIT 25",
+            "SELECT query FROM search_history ORDER BY searched_at DESC LIMIT 30",
             null
         ).use { cursor ->
             while (cursor.moveToNext()) {
@@ -165,9 +345,9 @@ class LibraryDatabase private constructor(context: Context) :
         writableDatabase.delete("search_history", null, null)
     }
 
-    private fun querySongs(sql: String): List<SongItem> {
+    private fun querySongs(sql: String, args: Array<String>? = null): List<SongItem> {
         val list = ArrayList<SongItem>()
-        readableDatabase.rawQuery(sql, null).use { cursor ->
+        readableDatabase.rawQuery(sql, args).use { cursor ->
             while (cursor.moveToNext()) {
                 val url = cursor.getString(0)
                 list.add(
@@ -186,7 +366,7 @@ class LibraryDatabase private constructor(context: Context) :
     }
 
     companion object {
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
 
         @Volatile
         private var instance: LibraryDatabase? = null

@@ -1,28 +1,40 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ic_launcher_bg">#0C0E12</color>
-    <color name="bg_dark">#0C0E12</color>
-    <color name="surface_dark">#161922</color>
-    <color name="surface_elevated">#1F2330</color>
-    <color name="surface_pill">#232836</color>
-    <color name="nav_indicator">#2E3347</color>
-    <color name="accent_pulse">#FF4D6D</color>
-    <color name="accent_soft">#33FF4D6D</color>
-    <color name="text_primary">#F5F7FA</color>
-    <color name="text_secondary">#9AA2B1</color>
-    <color name="text_muted">#6D7584</color>
-    <color name="divider_dark">#242936</color>
+    <!-- Metrolist-inspired Deep Obsidian & Sage Material 3 Expressive Dark Palette -->
+    <color name="ic_launcher_bg">#0E110F</color>
+    <color name="bg_dark">#0E110F</color>
+    <color name="surface_dark">#161B18</color>
+    <color name="surface_elevated">#1F2622</color>
+    <color name="surface_pill">#2A322D</color>
+    <color name="surface_glass">#DD1D2420</color>
+    <color name="glass_stroke">#30E0EFE6</color>
+    <color name="nav_indicator">#324038</color>
+    <color name="accent_pulse">#C6D8CE</color>
+    <color name="accent_on_pill">#121914</color>
+    <color name="accent_heart">#FF5C7A</color>
+    <color name="accent_soft">#33C6D8CE</color>
+    <color name="text_primary">#F2F6F3</color>
+    <color name="text_secondary">#9FAEA6</color>
+    <color name="text_muted">#6D7B73</color>
+    <color name="divider_dark">#242D28</color>
 
     <style name="Theme.SonicPulse" parent="Theme.Material3.Dark.NoActionBar">
         <item name="colorPrimary">@color/accent_pulse</item>
+        <item name="colorOnPrimary">@color/accent_on_pill</item>
         <item name="colorSecondary">@color/accent_pulse</item>
         <item name="colorSurface">@color/surface_dark</item>
         <item name="colorSurfaceContainer">@color/surface_dark</item>
         <item name="colorSecondaryContainer">@color/nav_indicator</item>
         <item name="colorOnSecondaryContainer">@color/text_primary</item>
         <item name="android:windowBackground">@color/bg_dark</item>
-        <item name="android:statusBarColor">@color/bg_dark</item>
-        <item name="android:navigationBarColor">@color/surface_dark</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+
+    <style name="Theme.SonicPulse.Starting" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/bg_dark</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_launcher_fg</item>
+        <item name="postSplashScreenTheme">@style/Theme.SonicPulse</item>
     </style>
 
     <style name="SonicPulse.BottomNav.Indicator" parent="Widget.Material3.BottomNavigationView.ActiveIndicator">

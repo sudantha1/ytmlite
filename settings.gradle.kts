@@ -15,3 +15,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "SonicPulse"
 include(":app")
+include(":benchmark")

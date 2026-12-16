@@ -21,6 +21,8 @@ import com.metrolist.innertubex.models.YouTubeClient
 import com.metrolist.innertubex.models.YouTubeLocale
 import com.sonicpulse.music.data.potoken.AndroidTokenProvider
 import io.ktor.client.HttpClient
+import io.ktor.http.URLProtocol
+import io.ktor.http.Url
 import io.ktor.http.isSuccess
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -28,6 +30,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -38,6 +42,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.util.Locale
 
+@Serializable
 data class SongItem(
     val videoId: String,
     val title: String,
@@ -86,20 +91,24 @@ data class SongItem(
     }
 }
 
+@Serializable
 data class BrowseCardItem(
     val browseId: String,
     val title: String,
     val subtitle: String,
     val thumbnailUrl: String?,
-    val isAlbum: Boolean = false
+    val isAlbum: Boolean = false,
+    val isArtist: Boolean = false
 )
 
+@Serializable
 data class HomeChip(
     val title: String,
     val params: String?,
     val browseId: String? = "FEmusic_home"
 )
 
+@Serializable
 data class HomeSection(
     val title: String,
     val songs: List<SongItem>,
@@ -107,10 +116,12 @@ data class HomeSection(
     val isSongList: Boolean = false
 )
 
+@Serializable
 data class HomePageData(
     val chips: List<HomeChip>,
     val speedDialSongs: List<SongItem>,
-    val sections: List<HomeSection>
+    val sections: List<HomeSection>,
+    val continuation: String? = null
 )
 
 enum class SearchFilterType(val label: String, val params: String?) {
@@ -124,6 +135,16 @@ sealed class SearchResultItem {
     data class Song(val song: SongItem) : SearchResultItem()
     data class Collection(val card: BrowseCardItem) : SearchResultItem()
 }
+
+data class SearchSuggestionsResult(
+    val queries: List<String>,
+    val items: List<SearchResultItem>
+)
+
+data class RemoteSearchEntry(
+    val query: String,
+    val feedbackToken: String?
+)
 
 data class LyricLine(
     val text: String,
@@ -175,12 +196,17 @@ object SonicPulseEngine {
 
     private const val TAG = "SonicPulseEngine"
     private const val FEED_LIMIT_BYTES = 10 * 1024 * 1024
+    private const val SMALL_LIMIT_BYTES = 2 * 1024 * 1024
     private const val LYRICS_LIMIT_BYTES = 4 * 1024 * 1024
 
     private val initScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
     private var initialized = false
+
+    @Volatile
+    var preloadedHomePage: HomePageData? = null
+        private set
 
     lateinit var httpClient: HttpClient
         private set
@@ -245,8 +271,9 @@ object SonicPulseEngine {
             )
             initialized = true
 
-            // Restore session + bootstrap visitorData in background
+            // Preload cached Home feed + restore Google session on background thread (zero main-thread I/O)
             initScope.launch {
+                runCatching { preloadedHomePage = readCachedHomePage() }
                 runCatching { AuthManager.restoreSession() }
             }
         }
@@ -257,6 +284,31 @@ object SonicPulseEngine {
         streamResolver.clearAll()
         clientHealthTracker.resetAll()
     }
+
+    // ---- Pre-Cached Home Feed (Instant Cold-Start UI) ----
+
+    fun readCachedHomePage(): HomePageData? {
+        val raw = AccountPrefs.lastHomePageJson
+        if (raw.isBlank()) return null
+        return runCatching {
+            NetworkClient.sharedJson.decodeFromString<HomePageData>(raw)
+        }.getOrNull()
+    }
+
+    private fun saveCachedHomePage(page: HomePageData) {
+        if (page.sections.isEmpty() && page.speedDialSongs.isEmpty()) return
+        preloadedHomePage = page
+        runCatching {
+            // Persist first page cleanly (trim huge continuation arrays to keep SharedPrefs fast)
+            val compact = page.copy(
+                sections = page.sections.take(10),
+                continuation = null
+            )
+            AccountPrefs.lastHomePageJson = NetworkClient.sharedJson.encodeToString(compact)
+        }
+    }
+
+    // ---- Home Feed + Infinite Scroll Continuation ----
 
     suspend fun getHomePage(
         params: String? = null,
@@ -272,14 +324,46 @@ object SonicPulseEngine {
         check(response.status.isSuccess()) { "Home request failed (HTTP ${response.status.value})" }
         val text = response.bodyAsTextLimited(FEED_LIMIT_BYTES)
         val root = NetworkClient.sharedJson.parseToJsonElement(text).jsonObject
-        parseHomePage(root)
+        val parsed = parseHomePage(root)
+        if (params == null && browseId == "FEmusic_home") {
+            saveCachedHomePage(parsed)
+        }
+        parsed
     }
+
+    suspend fun getHomeContinuation(
+        continuationToken: String
+    ): Pair<List<HomeSection>, String?> = withContext(Dispatchers.IO) {
+        ensureVisitorDataIfNeeded()
+        val response = innerTube.browse(
+            YouTubeClient.WEB_REMIX,
+            continuation = continuationToken,
+            setLogin = AccountPrefs.isLoggedIn()
+        )
+        check(response.status.isSuccess()) { "Home continuation failed (HTTP ${response.status.value})" }
+        val text = response.bodyAsTextLimited(FEED_LIMIT_BYTES)
+        val root = NetworkClient.sharedJson.parseToJsonElement(text).jsonObject
+        val cont = (root["continuationContents"] as? JsonObject)
+            ?.get("sectionListContinuation") as? JsonObject
+            ?: return@withContext emptyList<HomeSection>() to null
+
+        val sections = mutableListOf<HomeSection>()
+        (cont["contents"] as? JsonArray)?.forEach { el ->
+            val obj = el as? JsonObject ?: return@forEach
+            parseShelfObject(obj)?.let { sections.add(it) }
+        }
+        val nextToken = extractContinuationToken(cont)
+        sections.filter { it.songs.isNotEmpty() || it.cards.isNotEmpty() } to nextToken
+    }
+
+    // ---- Search, Letter-by-Letter Suggestions & Bidirectional Google Search History ----
 
     suspend fun search(
         query: String,
         filter: SearchFilterType
     ): List<SearchResultItem> = withContext(Dispatchers.IO) {
         ensureVisitorDataIfNeeded()
+        // setLogin = true when logged in syncs SonicPulse searches to YouTube Music search history!
         val response = innerTube.search(
             YouTubeClient.WEB_REMIX,
             query = query,
@@ -292,28 +376,270 @@ object SonicPulseEngine {
         parseSearchResults(root, filter)
     }
 
+    suspend fun getSearchSuggestions(query: String): SearchSuggestionsResult = withContext(Dispatchers.IO) {
+        if (query.isBlank()) return@withContext SearchSuggestionsResult(emptyList(), emptyList())
+        try {
+            val response = innerTube.getSearchSuggestions(
+                YouTubeClient.WEB_REMIX,
+                input = query,
+                setLogin = false
+            )
+            if (!response.status.isSuccess()) return@withContext SearchSuggestionsResult(emptyList(), emptyList())
+            val root = response.bodyAsJsonObjectLimited(SMALL_LIMIT_BYTES)
+            val contents = root["contents"] as? JsonArray ?: return@withContext SearchSuggestionsResult(emptyList(), emptyList())
+
+            val queries = mutableListOf<String>()
+            val items = mutableListOf<SearchResultItem>()
+
+            contents.forEach { sectionEl ->
+                val sectionContents = (sectionEl as? JsonObject)
+                    ?.get("searchSuggestionsSectionRenderer")?.let { it as? JsonObject }
+                    ?.get("contents") as? JsonArray
+                    ?: return@forEach
+
+                sectionContents.forEach { itemEl ->
+                    val obj = itemEl as? JsonObject ?: return@forEach
+                    val sugRenderer = obj["searchSuggestionRenderer"] as? JsonObject
+                    if (sugRenderer != null) {
+                        val text = sugRenderer["suggestion"].runText()?.trim()
+                        if (!text.isNullOrBlank()) queries.add(text)
+                    } else {
+                        val listRenderer = obj["musicResponsiveListItemRenderer"] as? JsonObject
+                        if (listRenderer != null) {
+                            val song = parseListSong(listRenderer)
+                            if (song != null) {
+                                items.add(SearchResultItem.Song(song))
+                            } else {
+                                parseListCard(listRenderer)?.let { items.add(SearchResultItem.Collection(it)) }
+                            }
+                        }
+                    }
+                }
+            }
+            SearchSuggestionsResult(
+                queries = queries.distinctBy { it.lowercase() }.take(8),
+                items = items.take(5)
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Search suggestions failed: ${e.message}")
+            SearchSuggestionsResult(emptyList(), emptyList())
+        }
+    }
+
+    suspend fun getRemoteSearchHistory(): List<RemoteSearchEntry> = withContext(Dispatchers.IO) {
+        if (!AccountPrefs.isLoggedIn() || !innerTube.hasSapCookieAuth()) return@withContext emptyList()
+        try {
+            val response = innerTube.getSearchSuggestions(
+                YouTubeClient.WEB_REMIX,
+                input = "",
+                setLogin = true
+            )
+            if (!response.status.isSuccess()) return@withContext emptyList()
+            val root = response.bodyAsJsonObjectLimited(SMALL_LIMIT_BYTES)
+            val historyRenderers = findAllObjects(root, "historySuggestionRenderer").map { it to true }
+            val fallbackRenderers = findAllObjects(root, "searchSuggestionRenderer").map { it to false }
+
+            (historyRenderers + fallbackRenderers).mapNotNull { (renderer, isHistory) ->
+                val feedbackToken = findFirstPrimitive(renderer, "feedbackToken")
+                val iconType = (renderer["icon"] as? JsonObject)?.get("iconType").primitiveText()
+                if (!isHistory && iconType != "HISTORY" && iconType != "SEARCH_HISTORY" && feedbackToken == null) {
+                    return@mapNotNull null
+                }
+                val q = renderer["suggestion"].runText()
+                    ?: (renderer["navigationEndpoint"] as? JsonObject)
+                        ?.get("searchEndpoint")?.let { it as? JsonObject }
+                        ?.get("query").primitiveText()
+                q?.trim()?.takeIf { it.isNotEmpty() }?.let { RemoteSearchEntry(it, feedbackToken) }
+            }.distinctBy { it.query.lowercase() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Remote search history fetch failed: ${e.message}")
+            emptyList()
+        }
+    }
+
+    suspend fun removeRemoteSearchHistory(feedbackTokens: List<String>): Boolean = withContext(Dispatchers.IO) {
+        val tokens = feedbackTokens.filter { it.isNotBlank() }.distinct()
+        if (tokens.isEmpty() || !innerTube.hasSapCookieAuth()) return@withContext false
+        runCatching {
+            val response = innerTube.feedback(YouTubeClient.WEB_REMIX, tokens)
+            response.status.isSuccess()
+        }.getOrDefault(false)
+    }
+
+    // ---- Bidirectional Google Account Like & Playback History Sync ----
+
+    suspend fun syncLikeToYouTube(videoId: String, liked: Boolean): Boolean = withContext(Dispatchers.IO) {
+        if (!AccountPrefs.isLoggedIn() || !innerTube.hasSapCookieAuth()) return@withContext false
+        runCatching {
+            val session = innerTube.sessionSnapshot()
+            val response = if (liked) {
+                innerTube.likeVideo(YouTubeClient.WEB_REMIX, videoId, session)
+            } else {
+                innerTube.unlikeVideo(YouTubeClient.WEB_REMIX, videoId, session)
+            }
+            response.status.isSuccess()
+        }.getOrDefault(false)
+    }
+
+    suspend fun reportPlaybackStart(stream: ResolvedAudioStream): Boolean = withContext(Dispatchers.IO) {
+        val tracking = stream.playbackTracking ?: return@withContext false
+        if (!AccountPrefs.isLoggedIn() || !innerTube.hasSapCookieAuth()) return@withContext false
+        val playbackUrl = normalizePlaybackStatsUrl(tracking.playbackUrl) ?: return@withContext false
+        runCatching {
+            val session = innerTube.sessionSnapshot()
+            val response = innerTube.registerPlaybackWithSession(
+                client = YouTubeClient.WEB_REMIX,
+                url = playbackUrl,
+                cpn = tracking.clientPlaybackNonce,
+                playlistId = null,
+                requestSession = session,
+                currentMediaTime = "0",
+                final = false,
+                format = stream.itag
+            )
+            response.status.isSuccess()
+        }.getOrDefault(false)
+    }
+
+    suspend fun reportWatchtime(
+        stream: ResolvedAudioStream,
+        startTimeSec: String,
+        endTimeSec: String,
+        currentMediaTimeSec: String,
+        realTimeSec: String,
+        final: Boolean
+    ): Boolean = withContext(Dispatchers.IO) {
+        val tracking = stream.playbackTracking ?: return@withContext false
+        if (!AccountPrefs.isLoggedIn() || !innerTube.hasSapCookieAuth()) return@withContext false
+        val watchtimeUrl = normalizePlaybackStatsUrl(tracking.watchtimeUrl) ?: return@withContext false
+        runCatching {
+            val session = innerTube.sessionSnapshot()
+            val response = innerTube.registerWatchtimeWithSession(
+                client = YouTubeClient.WEB_REMIX,
+                url = watchtimeUrl,
+                cpn = tracking.clientPlaybackNonce,
+                startTimes = startTimeSec,
+                endTimes = endTimeSec,
+                currentMediaTime = currentMediaTimeSec,
+                realTime = realTimeSec,
+                final = final,
+                format = stream.itag,
+                requestSession = session
+            )
+            response.status.isSuccess()
+        }.getOrDefault(false)
+    }
+
+    private fun normalizePlaybackStatsUrl(value: String?): String? {
+        if (value.isNullOrBlank()) return null
+        val parsed = runCatching { Url(value) }.getOrNull() ?: return null
+        if (parsed.protocol != URLProtocol.HTTPS || parsed.port != 443) return null
+        if (parsed.encodedPath !in setOf("/api/stats/playback", "/api/stats/watchtime")) return null
+        return when (parsed.host) {
+            "music.youtube.com", "s.youtube.com" -> value
+            else -> null
+        }
+    }
+
+    suspend fun getRemoteHistory(): List<SongItem> = withContext(Dispatchers.IO) {
+        if (!AccountPrefs.isLoggedIn()) return@withContext emptyList()
+        runCatching {
+            val response = innerTube.browse(
+                YouTubeClient.WEB_REMIX,
+                browseId = "FEmusic_history",
+                setLogin = true
+            )
+            if (!response.status.isSuccess()) return@withContext emptyList()
+            val root = NetworkClient.sharedJson.parseToJsonElement(response.bodyAsTextLimited(FEED_LIMIT_BYTES)).jsonObject
+            extractAllSongs(root).distinctBy { it.videoId }
+        }.getOrDefault(emptyList())
+    }
+
+    // ---- Library Sync (Likes, Playlists, Albums, Artists, Create Playlist) ----
+
     suspend fun getLikedSongs(): List<SongItem> = withContext(Dispatchers.IO) {
         if (!AccountPrefs.isLoggedIn()) return@withContext emptyList()
-        val response = innerTube.browse(
-            YouTubeClient.WEB_REMIX,
-            browseId = "VLLM",
-            setLogin = true
-        )
-        if (!response.status.isSuccess()) return@withContext emptyList()
-        val root = NetworkClient.sharedJson.parseToJsonElement(response.bodyAsTextLimited(FEED_LIMIT_BYTES)).jsonObject
-        extractAllSongs(root).distinctBy { it.videoId }
+        runCatching {
+            val response = innerTube.browse(
+                YouTubeClient.WEB_REMIX,
+                browseId = "VLLM",
+                setLogin = true
+            )
+            if (!response.status.isSuccess()) return@withContext emptyList()
+            val root = NetworkClient.sharedJson.parseToJsonElement(response.bodyAsTextLimited(FEED_LIMIT_BYTES)).jsonObject
+            extractAllSongs(root).distinctBy { it.videoId }
+        }.getOrDefault(emptyList())
     }
 
     suspend fun getUserPlaylists(): List<BrowseCardItem> = withContext(Dispatchers.IO) {
         if (!AccountPrefs.isLoggedIn()) return@withContext emptyList()
-        val response = innerTube.browse(
-            YouTubeClient.WEB_REMIX,
-            browseId = "FEmusic_liked_playlists",
-            setLogin = true
-        )
-        if (!response.status.isSuccess()) return@withContext emptyList()
-        val root = NetworkClient.sharedJson.parseToJsonElement(response.bodyAsTextLimited(FEED_LIMIT_BYTES)).jsonObject
-        extractAllCollections(root).distinctBy { it.browseId }
+        runCatching {
+            val response = innerTube.browse(
+                YouTubeClient.WEB_REMIX,
+                browseId = "FEmusic_liked_playlists",
+                setLogin = true
+            )
+            if (!response.status.isSuccess()) return@withContext emptyList()
+            val root = NetworkClient.sharedJson.parseToJsonElement(response.bodyAsTextLimited(FEED_LIMIT_BYTES)).jsonObject
+            extractAllCollections(root, includeArtists = false).distinctBy { it.browseId }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun getLikedAlbums(): List<BrowseCardItem> = withContext(Dispatchers.IO) {
+        if (!AccountPrefs.isLoggedIn()) return@withContext emptyList()
+        runCatching {
+            val response = innerTube.browse(
+                YouTubeClient.WEB_REMIX,
+                browseId = "FEmusic_liked_albums",
+                setLogin = true
+            )
+            if (!response.status.isSuccess()) return@withContext emptyList()
+            val root = NetworkClient.sharedJson.parseToJsonElement(response.bodyAsTextLimited(FEED_LIMIT_BYTES)).jsonObject
+            extractAllCollections(root, includeArtists = false).distinctBy { it.browseId }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun getLibraryArtists(): List<BrowseCardItem> = withContext(Dispatchers.IO) {
+        if (!AccountPrefs.isLoggedIn()) return@withContext emptyList()
+        runCatching {
+            val primary = innerTube.browse(
+                YouTubeClient.WEB_REMIX,
+                browseId = "FEmusic_library_corpus_artists",
+                setLogin = true
+            )
+            val artists = if (primary.status.isSuccess()) {
+                val root = NetworkClient.sharedJson.parseToJsonElement(primary.bodyAsTextLimited(FEED_LIMIT_BYTES)).jsonObject
+                extractAllCollections(root, includeArtists = true).filter { it.isArtist }
+            } else {
+                emptyList()
+            }
+            if (artists.isNotEmpty()) return@withContext artists.distinctBy { it.browseId }
+
+            val fallback = innerTube.browse(
+                YouTubeClient.WEB_REMIX,
+                browseId = "FEmusic_library_corpus_track_artists",
+                setLogin = true
+            )
+            if (!fallback.status.isSuccess()) return@withContext emptyList()
+            val root = NetworkClient.sharedJson.parseToJsonElement(fallback.bodyAsTextLimited(FEED_LIMIT_BYTES)).jsonObject
+            extractAllCollections(root, includeArtists = true).filter { it.isArtist }.distinctBy { it.browseId }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun createRemotePlaylist(title: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            check(AccountPrefs.isLoggedIn() && innerTube.hasSapCookieAuth()) { "Sign in required" }
+            val clean = title.trim()
+            require(clean.isNotEmpty()) { "Playlist name cannot be empty" }
+            val response = innerTube.createPlaylist(YouTubeClient.WEB_REMIX, clean)
+            check(response.status.isSuccess()) { "Create playlist failed (HTTP ${response.status.value})" }
+            val root = response.bodyAsJsonObjectLimited(SMALL_LIMIT_BYTES)
+            root["playlistId"].primitiveText() ?: error("Missing playlistId in response")
+        }
     }
 
     suspend fun getCollectionSongs(browseId: String): List<SongItem> = withContext(Dispatchers.IO) {
@@ -409,7 +735,8 @@ object SonicPulseEngine {
             parseShelfObject(obj)?.let { sections.add(it) }
         }
 
-        // Build Speed Dial (up to 27 quick-pick tracks -> 3 pages of 3x3)
+        val continuation = sectionList?.let { extractContinuationToken(it) }
+
         val speedDialIdx = sections.indexOfFirst { sec ->
             sec.songs.isNotEmpty() && (
                 sec.title.contains("quick picks", ignoreCase = true) ||
@@ -432,8 +759,24 @@ object SonicPulseEngine {
         return HomePageData(
             chips = chips.distinctBy { it.title },
             speedDialSongs = speedDialSongs,
-            sections = filteredSections.filter { it.songs.isNotEmpty() || it.cards.isNotEmpty() }
+            sections = filteredSections.filter { it.songs.isNotEmpty() || it.cards.isNotEmpty() },
+            continuation = continuation
         )
+    }
+
+    private fun extractContinuationToken(container: JsonObject): String? {
+        val conts = container["continuations"] as? JsonArray
+        conts?.forEach { el ->
+            val obj = el as? JsonObject ?: return@forEach
+            val nextData = obj["nextContinuationData"] as? JsonObject
+            val token = nextData?.get("continuation").primitiveText()
+            if (!token.isNullOrBlank()) return token
+        }
+        val contItem = findFirstObject(container, "continuationItemRenderer")
+        val cmdToken = (contItem?.get("continuationEndpoint") as? JsonObject)
+            ?.get("continuationCommand")?.let { it as? JsonObject }
+            ?.get("token").primitiveText()
+        return cmdToken?.takeIf { it.isNotBlank() }
     }
 
     private fun parseShelfObject(obj: JsonObject): HomeSection? {
@@ -451,6 +794,7 @@ object SonicPulseEngine {
                 val listRenderer = itemObj["musicResponsiveListItemRenderer"] as? JsonObject
                 if (listRenderer != null) {
                     parseListSong(listRenderer)?.let(songs::add)
+                        ?: parseListCard(listRenderer, includeArtists = true)?.let(cards::add)
                 } else {
                     val twoRow = itemObj["musicTwoRowItemRenderer"] as? JsonObject
                     if (twoRow != null) {
@@ -458,13 +802,18 @@ object SonicPulseEngine {
                         if (song != null) {
                             songs.add(song)
                         } else {
-                            parseTwoRowCard(twoRow)?.let(cards::add)
+                            parseTwoRowCard(twoRow, includeArtists = true)?.let(cards::add)
                         }
                     }
                 }
             }
             val isSongList = songs.size >= cards.size && songs.isNotEmpty()
-            return HomeSection(title = title, songs = songs.distinctBy { it.videoId }, cards = cards.distinctBy { it.browseId }, isSongList = isSongList)
+            return HomeSection(
+                title = title,
+                songs = songs.distinctBy { it.videoId },
+                cards = cards.distinctBy { it.browseId },
+                isSongList = isSongList
+            )
         }
 
         val shelf = (obj["musicShelfRenderer"] as? JsonObject) ?: (obj["musicPlaylistShelfRenderer"] as? JsonObject)
@@ -475,9 +824,15 @@ object SonicPulseEngine {
             (shelf["contents"] as? JsonArray)?.forEach { itemEl ->
                 val itemObj = itemEl as? JsonObject ?: return@forEach
                 val listRenderer = itemObj["musicResponsiveListItemRenderer"] as? JsonObject ?: return@forEach
-                parseListSong(listRenderer)?.let(songs::add) ?: parseListCard(listRenderer)?.let(cards::add)
+                parseListSong(listRenderer)?.let(songs::add)
+                    ?: parseListCard(listRenderer, includeArtists = true)?.let(cards::add)
             }
-            return HomeSection(title = title, songs = songs.distinctBy { it.videoId }, cards = cards.distinctBy { it.browseId }, isSongList = true)
+            return HomeSection(
+                title = title,
+                songs = songs.distinctBy { it.videoId },
+                cards = cards.distinctBy { it.browseId },
+                isSongList = songs.isNotEmpty()
+            )
         }
 
         return null
@@ -488,13 +843,13 @@ object SonicPulseEngine {
         val renderers = findAllObjects(root, "musicResponsiveListItemRenderer")
         for (renderer in renderers) {
             if (filter == SearchFilterType.ALBUMS || filter == SearchFilterType.PLAYLISTS) {
-                parseListCard(renderer)?.let { results.add(SearchResultItem.Collection(it)) }
+                parseListCard(renderer, includeArtists = false)?.let { results.add(SearchResultItem.Collection(it)) }
             } else {
                 val song = parseListSong(renderer)
                 if (song != null) {
                     results.add(SearchResultItem.Song(song))
                 } else {
-                    parseListCard(renderer)?.let { results.add(SearchResultItem.Collection(it)) }
+                    parseListCard(renderer, includeArtists = true)?.let { results.add(SearchResultItem.Collection(it)) }
                 }
             }
         }
@@ -519,13 +874,13 @@ object SonicPulseEngine {
         return songs
     }
 
-    private fun extractAllCollections(root: JsonObject): List<BrowseCardItem> {
+    private fun extractAllCollections(root: JsonObject, includeArtists: Boolean): List<BrowseCardItem> {
         val cards = mutableListOf<BrowseCardItem>()
         findAllObjects(root, "musicTwoRowItemRenderer").forEach { renderer ->
-            parseTwoRowCard(renderer)?.let(cards::add)
+            parseTwoRowCard(renderer, includeArtists = includeArtists)?.let(cards::add)
         }
         findAllObjects(root, "musicResponsiveListItemRenderer").forEach { renderer ->
-            parseListCard(renderer)?.let(cards::add)
+            parseListCard(renderer, includeArtists = includeArtists)?.let(cards::add)
         }
         return cards
     }
@@ -601,7 +956,7 @@ object SonicPulseEngine {
         )
     }
 
-    private fun parseTwoRowCard(renderer: JsonObject): BrowseCardItem? {
+    private fun parseTwoRowCard(renderer: JsonObject, includeArtists: Boolean = true): BrowseCardItem? {
         val nav = renderer["navigationEndpoint"] as? JsonObject ?: return null
         val browseEndpoint = nav["browseEndpoint"] as? JsonObject ?: return null
         val browseId = browseEndpoint["browseId"].primitiveText()?.takeIf { it.isNotBlank() } ?: return null
@@ -610,7 +965,12 @@ object SonicPulseEngine {
         val pageType = (browseEndpoint["browseEndpointContextSupportedConfigs"] as? JsonObject)
             ?.get("browseEndpointContextMusicConfig")?.let { it as? JsonObject }
             ?.get("pageType").primitiveText()
-        if (pageType == "MUSIC_PAGE_TYPE_ARTIST" || pageType == "MUSIC_PAGE_TYPE_USER_CHANNEL") return null
+        val isArtist = pageType == "MUSIC_PAGE_TYPE_ARTIST" ||
+            pageType == "MUSIC_PAGE_TYPE_USER_CHANNEL" ||
+            pageType == "MUSIC_PAGE_TYPE_LIBRARY_ARTIST" ||
+            browseId.startsWith("UC") ||
+            browseId.startsWith("MPLAUC")
+        if (isArtist && !includeArtists) return null
 
         val title = renderer["title"].runText()?.takeIf { it.isNotBlank() } ?: return null
         val subtitle = renderer["subtitle"].runText().orEmpty()
@@ -620,18 +980,24 @@ object SonicPulseEngine {
             title = title,
             subtitle = subtitle,
             thumbnailUrl = thumb,
-            isAlbum = pageType == "MUSIC_PAGE_TYPE_ALBUM" || browseId.startsWith("MPREb_")
+            isAlbum = pageType == "MUSIC_PAGE_TYPE_ALBUM" || browseId.startsWith("MPREb_"),
+            isArtist = isArtist
         )
     }
 
-    private fun parseListCard(renderer: JsonObject): BrowseCardItem? {
+    private fun parseListCard(renderer: JsonObject, includeArtists: Boolean = true): BrowseCardItem? {
         val nav = renderer["navigationEndpoint"] as? JsonObject ?: return null
         val browseEndpoint = nav["browseEndpoint"] as? JsonObject ?: return null
         val browseId = browseEndpoint["browseId"].primitiveText()?.takeIf { it.isNotBlank() } ?: return null
         val pageType = (browseEndpoint["browseEndpointContextSupportedConfigs"] as? JsonObject)
             ?.get("browseEndpointContextMusicConfig")?.let { it as? JsonObject }
             ?.get("pageType").primitiveText()
-        if (pageType == "MUSIC_PAGE_TYPE_ARTIST" || pageType == "MUSIC_PAGE_TYPE_USER_CHANNEL") return null
+        val isArtist = pageType == "MUSIC_PAGE_TYPE_ARTIST" ||
+            pageType == "MUSIC_PAGE_TYPE_USER_CHANNEL" ||
+            pageType == "MUSIC_PAGE_TYPE_LIBRARY_ARTIST" ||
+            browseId.startsWith("UC") ||
+            browseId.startsWith("MPLAUC")
+        if (isArtist && !includeArtists) return null
 
         val flexCols = renderer["flexColumns"] as? JsonArray ?: return null
         val title = flexCols.getOrNull(0)
@@ -645,7 +1011,8 @@ object SonicPulseEngine {
             title = title,
             subtitle = subtitle,
             thumbnailUrl = extractThumbnailUrl(renderer),
-            isAlbum = pageType == "MUSIC_PAGE_TYPE_ALBUM" || browseId.startsWith("MPREb_")
+            isAlbum = pageType == "MUSIC_PAGE_TYPE_ALBUM" || browseId.startsWith("MPREb_"),
+            isArtist = isArtist
         )
     }
 

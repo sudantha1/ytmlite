@@ -23,6 +23,11 @@ object AccountPrefs {
     private const val KEY_PLAYER_CONFIG_URL = "faraday_player_config_url"
     private const val KEY_PLAYER_CONFIG_ETAG = "faraday_player_config_etag"
     private const val KEY_CLIENT_HEALTH_JSON = "playback_client_health_json"
+    private const val KEY_OFFLOAD_FAILED_BUILD = "audio_offload_failed_build"
+    private const val KEY_LAST_HOME_JSON = "last_home_page_json_v2"
+    private const val KEY_LIBRARY_GRID = "library_grid_view"
+    private const val KEY_LIBRARY_SORT = "library_sort_mode"
+    private const val KEY_LIBRARY_SORT_DESC = "library_sort_desc"
 
     private val SUPPORTED_AUTH_COOKIES = listOf("SAPISID", "__Secure-3PAPISID", "__Secure-1PAPISID")
 
@@ -101,6 +106,26 @@ object AccountPrefs {
     var playbackClientHealthJson: String
         get() = prefs?.getString(KEY_CLIENT_HEALTH_JSON, "").orEmpty()
         set(value) { prefs?.edit()?.putString(KEY_CLIENT_HEALTH_JSON, value)?.apply() }
+
+    var audioOffloadFailedBuild: String
+        get() = prefs?.getString(KEY_OFFLOAD_FAILED_BUILD, "").orEmpty()
+        set(value) { prefs?.edit()?.putString(KEY_OFFLOAD_FAILED_BUILD, value)?.apply() }
+
+    var lastHomePageJson: String
+        get() = prefs?.getString(KEY_LAST_HOME_JSON, "").orEmpty()
+        set(value) { prefs?.edit()?.putString(KEY_LAST_HOME_JSON, value)?.apply() }
+
+    var libraryGridView: Boolean
+        get() = prefs?.getBoolean(KEY_LIBRARY_GRID, true) ?: true
+        set(value) { prefs?.edit()?.putBoolean(KEY_LIBRARY_GRID, value)?.apply() }
+
+    var librarySortMode: String
+        get() = prefs?.getString(KEY_LIBRARY_SORT, "DATE_ADDED").orEmpty().ifBlank { "DATE_ADDED" }
+        set(value) { prefs?.edit()?.putString(KEY_LIBRARY_SORT, value)?.apply() }
+
+    var librarySortDesc: Boolean
+        get() = prefs?.getBoolean(KEY_LIBRARY_SORT_DESC, true) ?: true
+        set(value) { prefs?.edit()?.putBoolean(KEY_LIBRARY_SORT_DESC, value)?.apply() }
 
     fun isLoggedIn(): Boolean = hasSupportedYouTubeAuthCookie(cookie)
 

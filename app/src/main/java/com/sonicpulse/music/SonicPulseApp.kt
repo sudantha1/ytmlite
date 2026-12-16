@@ -3,10 +3,12 @@ package com.sonicpulse.music
 import android.app.Application
 import android.content.Context
 import android.os.Build
+import android.os.StrictMode
 import android.webkit.WebView
 import com.sonicpulse.music.data.AccountPrefs
 import com.sonicpulse.music.data.NetworkClient
 import com.sonicpulse.music.data.SonicPulseEngine
+import com.sonicpulse.music.player.DirectAudioCache
 import okhttp3.OkHttp
 import java.io.File
 
@@ -22,6 +24,23 @@ class SonicPulseApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        if (BuildConfig.DEBUG) {
+            StrictMode.setThreadPolicy(
+                StrictMode.ThreadPolicy.Builder()
+                    .detectNetwork()
+                    .detectCustomSlowCalls()
+                    .penaltyLog()
+                    .build()
+            )
+            StrictMode.setVmPolicy(
+                StrictMode.VmPolicy.Builder()
+                    .detectLeakedClosableObjects()
+                    .detectActivityLeaks()
+                    .penaltyLog()
+                    .build()
+            )
+        }
+
         OkHttp.initialize(this)
         NetworkClient.init(applicationContext)
         val process = currentProcessName()
@@ -29,6 +48,7 @@ class SonicPulseApp : Application() {
             return
         }
         AccountPrefs.init(applicationContext)
+        DirectAudioCache.init(applicationContext)
         SonicPulseEngine.init(applicationContext)
     }
 

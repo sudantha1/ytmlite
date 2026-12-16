@@ -2,6 +2,7 @@ package com.sonicpulse.music.player
 
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
@@ -20,25 +21,63 @@ import java.util.concurrent.ConcurrentHashMap
 class HlsFallbackException(val stream: ResolvedAudioStream) : IOException("HLS fallback required")
 
 /**
- * Upstream Media3 DataSource that resolves YouTube Music videoIds via InnerTubeX StreamResolver
- * and delegates to Metrolist's HttpRangeInputStream (with bounded ranges, Accept-Encoding: identity,
- * exact client headers, and 403 URL renewal), SabrInputStream (for SABR streams), or OkHttpDataSource.
+ * Holds the active SeekableMediaSource per videoId across ExoPlayer's header probes,
+ * seek-table reads, and seeks so SabrInputStream / HttpRangeInputStream are NEVER
+ * torn down and re-downloaded from byte 0 mid-track!
  */
+class ActiveStreamPool {
+    private val lock = Any()
+    private val entries = LinkedHashMap<String, SeekableMediaSource>(4, 0.75f, true)
+
+    fun getOrCreate(videoId: String, factory: () -> SeekableMediaSource): SeekableMediaSource {
+        synchronized(lock) {
+            entries[videoId]?.let { existing ->
+                if (existing.streamFailure == null) return existing
+                entries.remove(videoId)
+                runCatching { existing.close() }
+            }
+            val created = factory()
+            entries[videoId] = created
+            // Keep at most 2 active sources (current + preloaded next) to keep RAM ultra-low
+            while (entries.size > 2) {
+                val oldestKey = entries.keys.first()
+                if (oldestKey == videoId) break
+                val oldest = entries.remove(oldestKey)
+                runCatching { oldest?.close() }
+            }
+            return created
+        }
+    }
+
+    fun evict(videoId: String) {
+        synchronized(lock) {
+            entries.remove(videoId)?.let { runCatching { it.close() } }
+        }
+    }
+
+    fun closeAll() {
+        synchronized(lock) {
+            entries.values.forEach { runCatching { it.close() } }
+            entries.clear()
+        }
+    }
+}
+
 @OptIn(UnstableApi::class)
 class SonicPulseDataSource(
     private val context: Context,
     private val activeStreams: ConcurrentHashMap<String, ResolvedAudioStream>,
+    private val streamPool: ActiveStreamPool,
 ) : BaseDataSource(/* isNetwork = */ true) {
 
     private var delegateDataSource: DataSource? = null
-    private var ownedSeekableSource: SeekableMediaSource? = null
     private var currentUri: Uri = Uri.EMPTY
 
     override fun open(dataSpec: DataSpec): Long {
         currentUri = dataSpec.uri
         val raw = dataSpec.uri.toString()
 
-        // Direct HLS or already-resolved non-YouTube URLs pass through OkHttpDataSource with stored headers
+        // Direct HLS or non-YouTube URLs pass straight through OkHttpDataSource
         if (!raw.contains("youtube.com") && !raw.contains("youtu.be") && !raw.startsWith("sonicpulse://")) {
             val okSource = OkHttpDataSource.Factory(NetworkClient.sharedOkHttpClient)
                 .setDefaultRequestProperties(dataSpec.httpRequestHeaders)
@@ -48,6 +87,16 @@ class SonicPulseDataSource(
         }
 
         val videoId = SongItem.extractVideoId(raw)
+
+        // 1. Instant zero-network playback if completely cached in DirectAudioCache
+        DirectAudioCache.getCompleteFile(videoId)?.let { cachedFile ->
+            val fileSource = streamPool.getOrCreate("cache:$videoId") { FileSeekableMediaSource(cachedFile) }
+            val wrapped = BufferedAudioDataSource(SeekableMediaDataSource(fileSource, isNetwork = false))
+            delegateDataSource = wrapped
+            return wrapped.open(dataSpec)
+        }
+
+        // 2. Resolve stream (cached in StreamResolver if already resolved for this probe/seek)
         val resolved = try {
             runBlocking { SonicPulseEngine.streamResolver.resolve(videoId) }
         } catch (e: Exception) {
@@ -59,65 +108,77 @@ class SonicPulseDataSource(
             throw HlsFallbackException(resolved)
         }
 
+        // 3. SABR stream — pooled across probes & seeks, auto-committed to DirectAudioCache on completion
         if (resolved.isSabr) {
             val bootstrap = resolved.sabrBootstrap ?: throw IOException("Missing SABR bootstrap")
-            val sabr = SabrInputStream(
-                mediaSize = bootstrap.contentLengthBytes ?: resolved.contentLengthBytes,
-                expectedDurationMs = bootstrap.durationMs,
-                streamFactory = { initial, pos ->
-                    sabrAudioPlaybackChunks(
-                        httpClient = SonicPulseEngine.httpClient,
-                        bootstrap = bootstrap,
-                        playbackPositionMs = pos,
-                        initialPlayerTimeMs = initial,
-                        tokenSupplier = resolved.sabrTokenSupplier,
-                        onAttestationPending = resolved.onSabrAttestationPending,
-                    )
-                },
-                tempDirectory = context.cacheDir,
-            )
-            ownedSeekableSource = sabr
-            val wrapped = BufferedAudioDataSource(SeekableMediaDataSource(sabr))
+            val sabrSource = streamPool.getOrCreate(videoId) {
+                SabrInputStream(
+                    mediaSize = bootstrap.contentLengthBytes ?: resolved.contentLengthBytes,
+                    expectedDurationMs = bootstrap.durationMs,
+                    streamFactory = { initial, pos ->
+                        sabrAudioPlaybackChunks(
+                            httpClient = SonicPulseEngine.httpClient,
+                            bootstrap = bootstrap,
+                            playbackPositionMs = pos,
+                            initialPlayerTimeMs = initial,
+                            tokenSupplier = resolved.sabrTokenSupplier,
+                            onAttestationPending = resolved.onSabrAttestationPending,
+                        )
+                    },
+                    tempDirectory = context.cacheDir,
+                    onCompleteCacheFile = { copyFn ->
+                        DirectAudioCache.commitCompleteBytes(videoId, copyFn)
+                    }
+                )
+            }
+            val wrapped = BufferedAudioDataSource(SeekableMediaDataSource(sabrSource, isNetwork = true))
             delegateDataSource = wrapped
             return wrapped.open(dataSpec)
         }
 
+        // 4. Direct HTTPS stream — bounded range chunks with Accept-Encoding: identity & 403 URL renewal
         val contentLength = resolved.contentLengthBytes ?: 0L
         val boundedHttp = resolved.url.startsWith("https://")
         if ((boundedHttp || resolved.requireBoundedRange || resolved.useRangeChunks) && contentLength > 0L) {
-            val chunkSize = computeAudioChunkSize(resolved)
-            val rangeStream = HttpRangeInputStream(
-                httpClient = NetworkClient.directMediaHttpClient,
-                url = resolved.url,
-                requestHeaders = resolved.headers,
-                mediaSize = contentLength,
-                chunkSize = chunkSize,
-                prefetchAhead = true,
-                targetRequestDurationMs = 10_000L,
-                renewUrl = {
-                    val fresh = runCatching {
-                        SonicPulseEngine.streamResolver.reportPlaybackFailure(
-                            videoId = videoId,
-                            clientName = resolved.clientName,
-                            profileId = resolved.profileId,
-                            httpStatus = 403
-                        )
-                        SonicPulseEngine.streamResolver.resolve(videoId, forceRefresh = true)
-                    }.getOrNull()
-                    if (fresh != null && !fresh.isSabr && !fresh.isHls) {
-                        activeStreams[videoId] = fresh
-                        fresh.url to fresh.headers
-                    } else {
-                        null
+            val rangeSource = streamPool.getOrCreate(videoId) {
+                HttpRangeInputStream(
+                    httpClient = NetworkClient.directMediaHttpClient,
+                    url = resolved.url,
+                    requestHeaders = resolved.headers,
+                    mediaSize = contentLength,
+                    chunkSize = computeAudioChunkSize(resolved),
+                    prefetchAhead = true,
+                    targetRequestDurationMs = 10_000L,
+                    renewUrl = {
+                        val fresh = runCatching {
+                            SonicPulseEngine.streamResolver.reportPlaybackFailure(
+                                videoId = videoId,
+                                clientName = resolved.clientName,
+                                profileId = resolved.profileId,
+                                httpStatus = 403
+                            )
+                            SonicPulseEngine.streamResolver.resolve(videoId, forceRefresh = true)
+                        }.getOrNull()
+                        if (fresh != null && !fresh.isSabr && !fresh.isHls) {
+                            activeStreams[videoId] = fresh
+                            fresh.url to fresh.headers
+                        } else {
+                            null
+                        }
+                    },
+                    tempDirectory = context.cacheDir,
+                    onCompleteCacheFile = { completedFile ->
+                        DirectAudioCache.commitCompleteFile(videoId, completedFile)
                     }
-                }
-            )
-            ownedSeekableSource = rangeStream
-            val wrapped = BufferedAudioDataSource(SeekableMediaDataSource(rangeStream))
+                )
+            }
+            val wrapped = BufferedAudioDataSource(SeekableMediaDataSource(rangeSource, isNetwork = true))
             delegateDataSource = wrapped
             return wrapped.open(dataSpec)
         }
 
+        // 5. Fallback OkHttpDataSource when content length is unknown
+        Log.d(TAG, "Opening OkHttpDataSource fallback for $videoId client=${resolved.clientName}")
         val okSource = OkHttpDataSource.Factory(NetworkClient.directMediaHttpClient)
             .setDefaultRequestProperties(resolved.headers)
             .createDataSource()
@@ -136,10 +197,10 @@ class SonicPulseDataSource(
     override fun getUri(): Uri = currentUri
 
     override fun close() {
+        // NOTE: Do NOT close the pooled SeekableMediaSource here! ExoPlayer closes & reopens
+        // DataSource during container probing and seeking. ActiveStreamPool manages its lifecycle.
         runCatching { delegateDataSource?.close() }
         delegateDataSource = null
-        runCatching { ownedSeekableSource?.close() }
-        ownedSeekableSource = null
     }
 
     private fun computeAudioChunkSize(resource: ResolvedAudioStream): Int {
@@ -155,15 +216,22 @@ class SonicPulseDataSource(
     class Factory(
         private val context: Context,
         private val activeStreams: ConcurrentHashMap<String, ResolvedAudioStream>,
+        private val streamPool: ActiveStreamPool,
     ) : DataSource.Factory {
-        override fun createDataSource(): DataSource = SonicPulseDataSource(context.applicationContext, activeStreams)
+        override fun createDataSource(): DataSource =
+            SonicPulseDataSource(context.applicationContext, activeStreams, streamPool)
+    }
+
+    companion object {
+        private const val TAG = "SonicPulseDataSource"
     }
 }
 
 @OptIn(UnstableApi::class)
 private class SeekableMediaDataSource(
     private val source: SeekableMediaSource,
-) : BaseDataSource(true) {
+    isNetwork: Boolean,
+) : BaseDataSource(isNetwork) {
     private var opened = false
     private var uri = Uri.EMPTY
     private var readPosition = 0L

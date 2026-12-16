@@ -1,6 +1,8 @@
 package com.sonicpulse.music
 
 import android.Manifest
+import android.animation.AnimatorSet
+import android.animation.ObjectAnimator
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -13,20 +15,29 @@ import android.text.Editable
 import android.text.TextWatcher
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.animation.doOnEnd
 import androidx.core.content.ContextCompat
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -35,8 +46,10 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import coil.load
 import coil.transform.CircleCropTransformation
 import coil.transform.RoundedCornersTransformation
@@ -47,21 +60,30 @@ import com.sonicpulse.music.data.AccountPrefs
 import com.sonicpulse.music.data.AuthManager
 import com.sonicpulse.music.data.BrowseCardItem
 import com.sonicpulse.music.data.HomeChip
+import com.sonicpulse.music.data.HomePageData
+import com.sonicpulse.music.data.HomeSection
 import com.sonicpulse.music.data.LibraryDatabase
+import com.sonicpulse.music.data.RemoteSearchEntry
 import com.sonicpulse.music.data.SearchFilterType
 import com.sonicpulse.music.data.SearchResultItem
 import com.sonicpulse.music.data.SongItem
 import com.sonicpulse.music.data.SonicPulseEngine
+import com.sonicpulse.music.player.DirectAudioCache
 import com.sonicpulse.music.player.PlaybackService
 import com.sonicpulse.music.ui.ChipAdapter
 import com.sonicpulse.music.ui.HomeFeedAdapter
+import com.sonicpulse.music.ui.LibraryAdapter
+import com.sonicpulse.music.ui.LibraryItem
 import com.sonicpulse.music.ui.LoginActivity
 import com.sonicpulse.music.ui.NowPlayingActivity
-import com.sonicpulse.music.ui.RecentSearchAdapter
 import com.sonicpulse.music.ui.SearchResultAdapter
+import com.sonicpulse.music.ui.SearchSuggestionAdapter
+import com.sonicpulse.music.ui.SearchSuggestionRow
+import com.sonicpulse.music.ui.SmartLibraryId
 import com.sonicpulse.music.ui.SongAdapter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -70,16 +92,28 @@ class MainActivity : AppCompatActivity() {
 
     private enum class MainTab { HOME, SEARCH, LIBRARY }
     private enum class LibraryFilter(val label: String) {
-        FAVORITES("Favorites"),
-        RECENT("Recently Played"),
-        LIKED_YTM("Liked Songs"),
-        PLAYLISTS_YTM("Playlists")
+        ALL("All"),
+        PLAYLISTS("Playlists"),
+        TRACKS("Tracks"),
+        ARTISTS("Artists"),
+        ALBUMS("Albums")
+    }
+
+    private enum class SortMode(val key: String, val label: String) {
+        DATE_ADDED("date_added", "Date added"),
+        NAME("name", "Name"),
+        RECENT("recent", "Recently played");
+
+        companion object {
+            fun fromKey(key: String): SortMode = entries.firstOrNull { it.key == key } ?: DATE_ADDED
+        }
     }
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
     private lateinit var libraryDb: LibraryDatabase
 
+    private lateinit var mainRoot: LinearLayout
     private lateinit var progressBar: ProgressBar
     private lateinit var bottomNav: BottomNavigationView
 
@@ -89,6 +123,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnHomeAccount: ImageView
     private lateinit var rvHomeChips: RecyclerView
     private lateinit var tvHomeStatus: TextView
+    private lateinit var swipeRefreshHome: SwipeRefreshLayout
     private lateinit var rvHomeFeed: RecyclerView
 
     // Search views
@@ -97,19 +132,31 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnClearSearch: ImageButton
     private lateinit var rvSearchFilters: RecyclerView
     private lateinit var recentSearchesContainer: LinearLayout
+    private lateinit var recentHeaderRow: LinearLayout
+    private lateinit var tvSearchHeaderLabel: TextView
     private lateinit var btnClearRecentSearches: TextView
     private lateinit var rvRecentSearches: RecyclerView
     private lateinit var tvSearchStatus: TextView
     private lateinit var rvSearchResults: RecyclerView
 
     // Library views
-    private lateinit var libraryContainer: LinearLayout
+    private lateinit var libraryContainer: FrameLayout
     private lateinit var btnLibraryAccount: ImageView
     private lateinit var rvLibraryFilters: RecyclerView
+    private lateinit var librarySearchBar: LinearLayout
+    private lateinit var etLibrarySearch: EditText
+    private lateinit var btnCloseLibrarySearch: ImageButton
+    private lateinit var btnLibrarySort: LinearLayout
+    private lateinit var tvLibrarySortLabel: TextView
+    private lateinit var btnLibrarySortDir: ImageButton
+    private lateinit var btnLibrarySearchToggle: ImageButton
+    private lateinit var btnLibraryViewToggle: ImageButton
     private lateinit var tvLibraryStatus: TextView
+    private lateinit var swipeRefreshLibrary: SwipeRefreshLayout
     private lateinit var rvLibrary: RecyclerView
+    private lateinit var fabNewPlaylist: LinearLayout
 
-    // Floating Pill Mini-Player
+    // Floating Frosted Glass Pill Mini-Player
     private lateinit var miniPlayer: LinearLayout
     private lateinit var ivMiniThumb: ImageView
     private lateinit var tvMiniTitle: TextView
@@ -118,31 +165,48 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnMiniPlayPause: ImageButton
     private lateinit var btnMiniNext: ImageButton
 
-    // Adapters
+    // Adapters (all ListAdapter + DiffUtil)
     private lateinit var homeChipAdapter: ChipAdapter
     private lateinit var homeFeedAdapter: HomeFeedAdapter
     private lateinit var searchFilterAdapter: ChipAdapter
-    private lateinit var recentSearchAdapter: RecentSearchAdapter
+    private lateinit var searchSuggestionAdapter: SearchSuggestionAdapter
     private lateinit var searchResultAdapter: SearchResultAdapter
     private lateinit var libraryFilterAdapter: ChipAdapter
-    private lateinit var librarySongAdapter: SongAdapter
-    private lateinit var libraryCollectionAdapter: SearchResultAdapter
+    private lateinit var libraryAdapter: LibraryAdapter
+    private lateinit var libraryGridLayoutManager: GridLayoutManager
 
-    // State
+    // Home State (Pre-cached + Infinite Pagination)
     private var currentTab = MainTab.HOME
     private var favoriteUrls: Set<String> = emptySet()
     private var homeChips: List<HomeChip> = emptyList()
     private var activeHomeChipIndex = -1
-    private var homeLoaded = false
+    private var currentSpeedDial: List<SongItem> = emptyList()
+    private val currentHomeSections = mutableListOf<HomeSection>()
+    private var homeContinuation: String? = null
+    private var isLoadingMoreHome = false
+    private var homeLoadedFromNetwork = false
     private var homeLoadJob: Job? = null
+    private var homeContinuationJob: Job? = null
 
+    // Search State (Live Suggestions + Bidirectional Google History)
     private var activeSearchFilter = SearchFilterType.SONGS
     private var lastSearchQuery = ""
+    private var remoteSearchEntries: List<RemoteSearchEntry> = emptyList()
     private var searchJob: Job? = null
+    private var suggestionJob: Job? = null
 
-    private var libraryFilters: List<LibraryFilter> = listOf(LibraryFilter.FAVORITES, LibraryFilter.RECENT)
-    private var activeLibraryFilter = LibraryFilter.FAVORITES
+    // Library State (Smart Cards + Synced Google Account + Sort/Grid/Filter)
+    private var activeLibraryFilter = LibraryFilter.ALL
+    private var librarySortMode = SortMode.DATE_ADDED
+    private var librarySortDesc = true
+    private var libraryQuery = ""
     private var libraryLoadJob: Job? = null
+    private var cachedLikedSongs: List<SongItem> = emptyList()
+    private var cachedHistorySongs: List<SongItem> = emptyList()
+    private var cachedPlaylists: List<BrowseCardItem> = emptyList()
+    private var cachedAlbums: List<BrowseCardItem> = emptyList()
+    private var cachedArtists: List<BrowseCardItem> = emptyList()
+    private var remoteLibrarySynced = false
 
     private var lastPlaybackError: String? = null
 
@@ -154,12 +218,14 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         updateAccountAvatars()
-        rebuildLibraryFilters()
         if (result.resultCode == RESULT_OK) {
-            homeLoaded = false
+            homeLoadedFromNetwork = false
+            remoteLibrarySynced = false
             activeHomeChipIndex = -1
             loadHomeFeed(force = true)
-            if (currentTab == MainTab.LIBRARY) loadLibraryTab()
+            syncGoogleAccountInBackground()
+            if (currentTab == MainTab.LIBRARY) loadLibraryTab(forceRemote = true)
+            if (currentTab == MainTab.SEARCH && etSearch.text.isNullOrBlank()) loadRecentSearches()
         }
     }
 
@@ -179,10 +245,10 @@ class MainActivity : AppCompatActivity() {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             lastPlaybackError = null
             syncMiniPlayerMetadata()
-            if (currentTab == MainTab.LIBRARY && activeLibraryFilter == LibraryFilter.RECENT) {
+            if (currentTab == MainTab.LIBRARY) {
                 lifecycleScope.launch {
-                    delay(250L)
-                    loadLibraryTab()
+                    delay(300L)
+                    loadLibraryTab(forceRemote = false)
                 }
             }
         }
@@ -201,23 +267,55 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Material 3 Expressive Launch Splash Animation
+        val splashScreen = installSplashScreen()
+        splashScreen.setOnExitAnimationListener { splashViewProvider ->
+            val icon = splashViewProvider.iconView
+            val root = splashViewProvider.view
+            val scaleX = ObjectAnimator.ofFloat(icon, View.SCALE_X, 1f, 1.18f)
+            val scaleY = ObjectAnimator.ofFloat(icon, View.SCALE_Y, 1f, 1.18f)
+            val fadeOut = ObjectAnimator.ofFloat(root, View.ALPHA, 1f, 0f)
+            AnimatorSet().apply {
+                interpolator = DecelerateInterpolator()
+                duration = 260L
+                playTogether(scaleX, scaleY, fadeOut)
+                doOnEnd { splashViewProvider.remove() }
+                start()
+            }
+        }
+
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
+        )
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
         AccountPrefs.init(this)
+        DirectAudioCache.init(this)
         SonicPulseEngine.init(this)
         libraryDb = LibraryDatabase.get(this)
 
+        librarySortMode = SortMode.fromKey(AccountPrefs.librarySortMode)
+        librarySortDesc = AccountPrefs.librarySortDesc
+
         bindViews()
+        applyEdgeToEdgeInsets()
         findViewById<TextView>(R.id.tvVersion).text = "v${BuildConfig.VERSION_NAME}"
 
         requestNotificationPermissionIfNeeded()
         setupAdapters()
         setupListeners()
+        setupPredictiveBack()
         refreshFavoriteUrls()
         updateAccountAvatars()
-        rebuildLibraryFilters()
+        updateLibraryToolbarUi()
+
+        // 1. Render pre-cached Home UI IMMEDIATELY on launch (zero empty screen!)
+        renderPreCachedHomeIfAvailable()
+        // 2. Refresh live Home feed + sync Google Account Likes/History/Search in background
         loadHomeFeed(force = false)
+        syncGoogleAccountInBackground()
     }
 
     override fun onStart() {
@@ -233,7 +331,7 @@ class MainActivity : AppCompatActivity() {
 
         refreshFavoriteUrls()
         if (currentTab == MainTab.LIBRARY) {
-            loadLibraryTab()
+            loadLibraryTab(forceRemote = false)
         }
     }
 
@@ -246,6 +344,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun bindViews() {
+        mainRoot = findViewById(R.id.mainRoot)
         progressBar = findViewById(R.id.progressBar)
         bottomNav = findViewById(R.id.bottomNav)
 
@@ -254,6 +353,7 @@ class MainActivity : AppCompatActivity() {
         btnHomeAccount = findViewById(R.id.btnHomeAccount)
         rvHomeChips = findViewById(R.id.rvHomeChips)
         tvHomeStatus = findViewById(R.id.tvHomeStatus)
+        swipeRefreshHome = findViewById(R.id.swipeRefreshHome)
         rvHomeFeed = findViewById(R.id.rvHomeFeed)
 
         searchContainer = findViewById(R.id.searchContainer)
@@ -261,6 +361,8 @@ class MainActivity : AppCompatActivity() {
         btnClearSearch = findViewById(R.id.btnClearSearch)
         rvSearchFilters = findViewById(R.id.rvSearchFilters)
         recentSearchesContainer = findViewById(R.id.recentSearchesContainer)
+        recentHeaderRow = findViewById(R.id.recentHeaderRow)
+        tvSearchHeaderLabel = findViewById(R.id.tvSearchHeaderLabel)
         btnClearRecentSearches = findViewById(R.id.btnClearRecentSearches)
         rvRecentSearches = findViewById(R.id.rvRecentSearches)
         tvSearchStatus = findViewById(R.id.tvSearchStatus)
@@ -269,8 +371,18 @@ class MainActivity : AppCompatActivity() {
         libraryContainer = findViewById(R.id.libraryContainer)
         btnLibraryAccount = findViewById(R.id.btnLibraryAccount)
         rvLibraryFilters = findViewById(R.id.rvLibraryFilters)
+        librarySearchBar = findViewById(R.id.librarySearchBar)
+        etLibrarySearch = findViewById(R.id.etLibrarySearch)
+        btnCloseLibrarySearch = findViewById(R.id.btnCloseLibrarySearch)
+        btnLibrarySort = findViewById(R.id.btnLibrarySort)
+        tvLibrarySortLabel = findViewById(R.id.tvLibrarySortLabel)
+        btnLibrarySortDir = findViewById(R.id.btnLibrarySortDir)
+        btnLibrarySearchToggle = findViewById(R.id.btnLibrarySearchToggle)
+        btnLibraryViewToggle = findViewById(R.id.btnLibraryViewToggle)
         tvLibraryStatus = findViewById(R.id.tvLibraryStatus)
+        swipeRefreshLibrary = findViewById(R.id.swipeRefreshLibrary)
         rvLibrary = findViewById(R.id.rvLibrary)
+        fabNewPlaylist = findViewById(R.id.fabNewPlaylist)
 
         miniPlayer = findViewById(R.id.miniPlayer)
         ivMiniThumb = findViewById(R.id.ivMiniThumb)
@@ -279,6 +391,48 @@ class MainActivity : AppCompatActivity() {
         btnMiniPrev = findViewById(R.id.btnMiniPrev)
         btnMiniPlayPause = findViewById(R.id.btnMiniPlayPause)
         btnMiniNext = findViewById(R.id.btnMiniNext)
+
+        val accent = ContextCompat.getColor(this, R.color.accent_pulse)
+        val surface = ContextCompat.getColor(this, R.color.surface_elevated)
+        listOf(swipeRefreshHome, swipeRefreshLibrary).forEach { swipe ->
+            swipe.setColorSchemeColors(accent)
+            swipe.setProgressBackgroundColorSchemeColor(surface)
+        }
+    }
+
+    private fun applyEdgeToEdgeInsets() {
+        ViewCompat.setOnApplyWindowInsetsListener(mainRoot) { view, insets ->
+            val sys = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            view.setPadding(0, sys.top, 0, 0)
+            bottomNav.setPadding(0, 0, 0, sys.bottom)
+            insets
+        }
+    }
+
+    private fun setupPredictiveBack() {
+        val backCallback = object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                when {
+                    currentTab == MainTab.LIBRARY && librarySearchBar.visibility == View.VISIBLE -> {
+                        closeLibrarySearch()
+                    }
+                    currentTab == MainTab.SEARCH && !etSearch.text.isNullOrBlank() -> {
+                        etSearch.setText("")
+                        lastSearchQuery = ""
+                        showRecentSearchesState()
+                    }
+                    currentTab != MainTab.HOME -> {
+                        bottomNav.selectedItemId = R.id.nav_home
+                    }
+                    else -> {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                        isEnabled = true
+                    }
+                }
+            }
+        }
+        onBackPressedDispatcher.addCallback(this, backCallback)
     }
 
     private fun setupAdapters() {
@@ -300,8 +454,22 @@ class MainActivity : AppCompatActivity() {
             onSongClick = { songs, idx -> playQueue(songs, idx) },
             onCollectionClick = { card -> openCollectionSheet(card) }
         )
-        rvHomeFeed.layoutManager = LinearLayoutManager(this)
+        val homeLm = LinearLayoutManager(this)
+        rvHomeFeed.layoutManager = homeLm
         rvHomeFeed.adapter = homeFeedAdapter
+        rvHomeFeed.itemAnimator = null // Zero jank on fast fling / pagination append
+
+        // Infinite scroll listener for Home feed pagination
+        rvHomeFeed.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                if (dy <= 0) return
+                val total = homeLm.itemCount
+                val lastVisible = homeLm.findLastVisibleItemPosition()
+                if (!isLoadingMoreHome && homeContinuation != null && lastVisible >= total - 3) {
+                    loadNextHomePage()
+                }
+            }
+        })
 
         searchFilterAdapter = ChipAdapter { idx ->
             val filter = SearchFilterType.entries.getOrNull(idx) ?: return@ChipAdapter
@@ -317,7 +485,7 @@ class MainActivity : AppCompatActivity() {
         rvSearchFilters.adapter = searchFilterAdapter
         searchFilterAdapter.submit(SearchFilterType.entries.map { it.label }, 0)
 
-        recentSearchAdapter = RecentSearchAdapter(
+        searchSuggestionAdapter = SearchSuggestionAdapter(
             onQueryClick = { query ->
                 etSearch.setText(query)
                 etSearch.setSelection(query.length)
@@ -327,10 +495,25 @@ class MainActivity : AppCompatActivity() {
                 etSearch.setText(query)
                 etSearch.setSelection(query.length)
                 etSearch.requestFocus()
-            }
+            },
+            onRemoveHistoryClick = { query, feedbackToken ->
+                lifecycleScope.launch {
+                    withContext(Dispatchers.IO) {
+                        libraryDb.removeSearchQuery(query)
+                        if (!feedbackToken.isNullOrBlank()) {
+                            SonicPulseEngine.removeRemoteSearchHistory(listOf(feedbackToken))
+                        }
+                    }
+                    remoteSearchEntries = remoteSearchEntries.filterNot { it.query.equals(query, ignoreCase = true) }
+                    loadRecentSearches(fetchRemote = false)
+                }
+            },
+            onSongClick = { song -> playQueue(listOf(song), 0) },
+            onFavoriteClick = { song -> toggleFavorite(song) },
+            onCollectionClick = { card -> openCollectionSheet(card) }
         )
         rvRecentSearches.layoutManager = LinearLayoutManager(this)
-        rvRecentSearches.adapter = recentSearchAdapter
+        rvRecentSearches.adapter = searchSuggestionAdapter
 
         searchResultAdapter = SearchResultAdapter(
             onSongClick = { songs, idx -> playQueue(songs, idx) },
@@ -341,27 +524,33 @@ class MainActivity : AppCompatActivity() {
         rvSearchResults.adapter = searchResultAdapter
 
         libraryFilterAdapter = ChipAdapter { idx ->
-            val filter = libraryFilters.getOrNull(idx) ?: return@ChipAdapter
+            val filter = LibraryFilter.entries.getOrNull(idx) ?: return@ChipAdapter
             if (activeLibraryFilter != filter) {
                 activeLibraryFilter = filter
-                libraryFilterAdapter.submit(libraryFilters.map { it.label }, idx)
-                loadLibraryTab()
+                libraryFilterAdapter.submit(LibraryFilter.entries.map { it.label }, idx)
+                renderLibraryItems()
             }
         }
         rvLibraryFilters.layoutManager = LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
         rvLibraryFilters.adapter = libraryFilterAdapter
+        libraryFilterAdapter.submit(LibraryFilter.entries.map { it.label }, 0)
 
-        librarySongAdapter = SongAdapter(
-            onClick = { songs, idx -> playQueue(songs, idx) },
+        libraryAdapter = LibraryAdapter(
+            onSmartCardClick = { smartId -> openSmartLibrarySheet(smartId) },
+            onCollectionClick = { card -> openCollectionSheet(card) },
+            onSongClick = { songs, idx -> playQueue(songs, idx) },
             onFavoriteClick = { song -> toggleFavorite(song) }
         )
-        libraryCollectionAdapter = SearchResultAdapter(
-            onSongClick = { songs, idx -> playQueue(songs, idx) },
-            onFavoriteClick = { song -> toggleFavorite(song) },
-            onCollectionClick = { card -> openCollectionSheet(card) }
-        )
-        rvLibrary.layoutManager = LinearLayoutManager(this)
-        rvLibrary.adapter = librarySongAdapter
+        libraryAdapter.isGridMode = AccountPrefs.libraryGridView
+
+        libraryGridLayoutManager = GridLayoutManager(this, 3).apply {
+            spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
+                override fun getSpanSize(position: Int): Int =
+                    if (libraryAdapter.isFullSpan(position)) 3 else 1
+            }
+        }
+        rvLibrary.layoutManager = libraryGridLayoutManager
+        rvLibrary.adapter = libraryAdapter
     }
 
     private fun setupListeners() {
@@ -375,25 +564,35 @@ class MainActivity : AppCompatActivity() {
             true
         }
 
+        swipeRefreshHome.setOnRefreshListener {
+            val activeChip = homeChips.getOrNull(activeHomeChipIndex)
+            loadHomeFeed(force = true, chip = activeChip)
+        }
+
+        swipeRefreshLibrary.setOnRefreshListener {
+            loadLibraryTab(forceRemote = true)
+        }
+
         btnHomeHistory.setOnClickListener {
-            activeLibraryFilter = LibraryFilter.RECENT
-            bottomNav.selectedItemId = R.id.nav_library
-            val idx = libraryFilters.indexOf(LibraryFilter.RECENT).coerceAtLeast(0)
-            libraryFilterAdapter.submit(libraryFilters.map { it.label }, idx)
-            loadLibraryTab()
+            openSmartLibrarySheet(SmartLibraryId.HISTORY)
         }
 
         btnHomeAccount.setOnClickListener { showAccountDialog() }
         btnLibraryAccount.setOnClickListener { showAccountDialog() }
 
+        // Letter-by-letter live Search Suggestions + Recent History
         etSearch.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                val hasText = !s.isNullOrEmpty()
+                val query = s?.toString().orEmpty()
+                val hasText = query.isNotEmpty()
                 btnClearSearch.visibility = if (hasText) View.VISIBLE else View.GONE
                 if (!hasText) {
+                    suggestionJob?.cancel()
                     lastSearchQuery = ""
                     showRecentSearchesState()
+                } else if (query.trim() != lastSearchQuery) {
+                    triggerLiveSuggestions(query.trim())
                 }
             }
             override fun afterTextChanged(s: Editable?) = Unit
@@ -417,24 +616,73 @@ class MainActivity : AppCompatActivity() {
 
         btnClearRecentSearches.setOnClickListener {
             lifecycleScope.launch {
-                withContext(Dispatchers.IO) { libraryDb.clearSearchHistory() }
-                loadRecentSearches()
+                val tokens = remoteSearchEntries.mapNotNull { it.feedbackToken }
+                withContext(Dispatchers.IO) {
+                    libraryDb.clearSearchHistory()
+                    if (tokens.isNotEmpty()) {
+                        SonicPulseEngine.removeRemoteSearchHistory(tokens)
+                    }
+                }
+                remoteSearchEntries = emptyList()
+                loadRecentSearches(fetchRemote = false)
             }
         }
 
+        // Library Toolbar Controls
+        btnLibrarySort.setOnClickListener { showLibrarySortDialog() }
+
+        btnLibrarySortDir.setOnClickListener {
+            librarySortDesc = !librarySortDesc
+            AccountPrefs.librarySortDesc = librarySortDesc
+            btnLibrarySortDir.animate()
+                .rotation(if (librarySortDesc) 180f else 0f)
+                .setDuration(180)
+                .start()
+            renderLibraryItems()
+        }
+
+        btnLibrarySearchToggle.setOnClickListener {
+            if (librarySearchBar.visibility == View.VISIBLE) {
+                closeLibrarySearch()
+            } else {
+                librarySearchBar.visibility = View.VISIBLE
+                etLibrarySearch.requestFocus()
+            }
+        }
+
+        btnCloseLibrarySearch.setOnClickListener { closeLibrarySearch() }
+
+        etLibrarySearch.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                libraryQuery = s?.toString().orEmpty().trim()
+                renderLibraryItems()
+            }
+            override fun afterTextChanged(s: Editable?) = Unit
+        })
+
+        btnLibraryViewToggle.setOnClickListener {
+            val nextGrid = !libraryAdapter.isGridMode
+            AccountPrefs.libraryGridView = nextGrid
+            libraryAdapter.isGridMode = nextGrid
+            updateLibraryToolbarUi()
+            rvLibrary.requestLayout()
+        }
+
+        fabNewPlaylist.setOnClickListener { showCreatePlaylistDialog() }
+
+        // Mini-Player Controls
         miniPlayer.setOnClickListener {
             val detail = lastPlaybackError
             if (detail != null) {
                 AlertDialog.Builder(this)
                     .setTitle("Playback Error")
                     .setMessage(detail)
-                    .setPositiveButton("Open Player") { _, _ ->
-                        startActivity(Intent(this, NowPlayingActivity::class.java))
-                    }
+                    .setPositiveButton("Open Player") { _, _ -> openNowPlaying() }
                     .setNegativeButton("Close", null)
                     .show()
             } else {
-                startActivity(Intent(this, NowPlayingActivity::class.java))
+                openNowPlaying()
             }
         }
 
@@ -444,6 +692,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnMiniPlayPause.setOnClickListener {
+            it.animate().scaleX(0.92f).scaleY(0.92f).setDuration(80).withEndAction {
+                it.animate().scaleX(1f).scaleY(1f).setDuration(90).start()
+            }.start()
             val c = mediaController ?: return@setOnClickListener
             if (c.isPlaying) c.pause() else c.play()
         }
@@ -454,34 +705,92 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun openNowPlaying() {
+        startActivity(Intent(this, NowPlayingActivity::class.java))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, R.anim.slide_in_up, R.anim.stay_still)
+        } else {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(R.anim.slide_in_up, R.anim.stay_still)
+        }
+    }
+
     private fun switchTab(tab: MainTab) {
+        if (currentTab == tab) return
         currentTab = tab
         if (tab != MainTab.SEARCH) hideKeyboard()
+
+        val targetView: View = when (tab) {
+            MainTab.HOME -> homeContainer
+            MainTab.SEARCH -> searchContainer
+            MainTab.LIBRARY -> libraryContainer
+        }
         homeContainer.visibility = if (tab == MainTab.HOME) View.VISIBLE else View.GONE
         searchContainer.visibility = if (tab == MainTab.SEARCH) View.VISIBLE else View.GONE
         libraryContainer.visibility = if (tab == MainTab.LIBRARY) View.VISIBLE else View.GONE
 
+        targetView.alpha = 0f
+        targetView.animate().alpha(1f).setDuration(150L).start()
+
         when (tab) {
-            MainTab.HOME -> if (!homeLoaded) loadHomeFeed(force = false)
+            MainTab.HOME -> if (!homeLoadedFromNetwork) loadHomeFeed(force = false)
             MainTab.SEARCH -> {
-                if (lastSearchQuery.isBlank()) {
+                if (etSearch.text.isNullOrBlank()) {
                     showRecentSearchesState()
                 }
             }
-            MainTab.LIBRARY -> {
-                rebuildLibraryFilters()
-                loadLibraryTab()
+            MainTab.LIBRARY -> loadLibraryTab(forceRemote = !remoteLibrarySynced)
+        }
+    }
+
+    // ---- PRE-CACHED INSTANT HOME + INFINITE PAGINATION ----
+
+    private fun renderPreCachedHomeIfAvailable() {
+        lifecycleScope.launch {
+            val cached = SonicPulseEngine.preloadedHomePage
+                ?: withContext(Dispatchers.IO) { SonicPulseEngine.readCachedHomePage() }
+            if (cached != null && !homeLoadedFromNetwork) {
+                applyHomePageData(cached, isChipFiltered = false)
             }
         }
     }
 
-    // ---- HOME TAB ----
+    private fun applyHomePageData(data: HomePageData, isChipFiltered: Boolean) {
+        if (!isChipFiltered && data.chips.isNotEmpty()) {
+            homeChips = data.chips
+            rvHomeChips.visibility = View.VISIBLE
+            homeChipAdapter.submit(homeChips.map { it.title }, activeHomeChipIndex)
+        }
+        currentSpeedDial = data.speedDialSongs
+        currentHomeSections.clear()
+        currentHomeSections.addAll(data.sections)
+        homeContinuation = data.continuation
+
+        if (currentSpeedDial.isEmpty() && currentHomeSections.isEmpty()) {
+            tvHomeStatus.text = "No recommendations available right now.\nPull down to refresh or search."
+            tvHomeStatus.visibility = View.VISIBLE
+            homeFeedAdapter.submit(emptyList(), emptyList(), showLoadingFooter = false)
+        } else {
+            tvHomeStatus.visibility = View.GONE
+            homeFeedAdapter.submit(
+                currentSpeedDial,
+                currentHomeSections.toList(),
+                showLoadingFooter = false
+            )
+        }
+    }
 
     private fun loadHomeFeed(force: Boolean, chip: HomeChip? = null) {
-        if (homeLoaded && !force && chip == null) return
+        if (homeLoadedFromNetwork && !force && chip == null) return
         homeLoadJob?.cancel()
-        progressBar.visibility = View.VISIBLE
-        if (!homeLoaded || chip != null) {
+        homeContinuationJob?.cancel()
+        isLoadingMoreHome = false
+
+        val hasVisibleContent = currentSpeedDial.isNotEmpty() || currentHomeSections.isNotEmpty()
+        if (!swipeRefreshHome.isRefreshing) {
+            progressBar.visibility = View.VISIBLE
+        }
+        if (!hasVisibleContent || chip != null) {
             tvHomeStatus.text = if (chip != null) "Loading ${chip.title}..." else "Loading YouTube Music..."
             tvHomeStatus.visibility = View.VISIBLE
         }
@@ -494,57 +803,136 @@ class MainActivity : AppCompatActivity() {
                 )
             }.onSuccess { data ->
                 progressBar.visibility = View.GONE
-                homeLoaded = true
-                if (chip == null && data.chips.isNotEmpty()) {
-                    homeChips = data.chips
-                    rvHomeChips.visibility = View.VISIBLE
-                    homeChipAdapter.submit(homeChips.map { it.title }, activeHomeChipIndex)
-                }
-                if (data.speedDialSongs.isEmpty() && data.sections.isEmpty()) {
-                    tvHomeStatus.text = "No recommendations available right now.\nTap Account or Search to explore."
-                    tvHomeStatus.visibility = View.VISIBLE
-                    homeFeedAdapter.submit(emptyList(), emptyList())
-                } else {
-                    tvHomeStatus.visibility = View.GONE
-                    homeFeedAdapter.submit(data.speedDialSongs, data.sections)
-                }
+                swipeRefreshHome.isRefreshing = false
+                if (chip == null) homeLoadedFromNetwork = true
+                applyHomePageData(data, isChipFiltered = chip != null)
             }.onFailure { err ->
                 progressBar.visibility = View.GONE
-                tvHomeStatus.text = "Could not load Home: ${err.localizedMessage ?: "Network error"}\nTap here to retry"
-                tvHomeStatus.visibility = View.VISIBLE
-                tvHomeStatus.setOnClickListener { loadHomeFeed(force = true, chip = chip) }
+                swipeRefreshHome.isRefreshing = false
+                if (!hasVisibleContent) {
+                    tvHomeStatus.text = "Could not load Home: ${err.localizedMessage ?: "Network error"}\nTap here to retry"
+                    tvHomeStatus.visibility = View.VISIBLE
+                    tvHomeStatus.setOnClickListener { loadHomeFeed(force = true, chip = chip) }
+                }
             }
         }
     }
 
-    // ---- SEARCH TAB ----
+    private fun loadNextHomePage() {
+        val token = homeContinuation ?: return
+        if (isLoadingMoreHome) return
+        isLoadingMoreHome = true
+        homeFeedAdapter.submit(currentSpeedDial, currentHomeSections.toList(), showLoadingFooter = true)
+
+        homeContinuationJob?.cancel()
+        homeContinuationJob = lifecycleScope.launch {
+            runCatching {
+                SonicPulseEngine.getHomeContinuation(token)
+            }.onSuccess { (moreSections, nextToken) ->
+                isLoadingMoreHome = false
+                homeContinuation = nextToken
+                val existingTitles = currentHomeSections.mapTo(HashSet()) { it.title }
+                val fresh = moreSections.filter { it.title !in existingTitles }
+                currentHomeSections.addAll(fresh)
+                homeFeedAdapter.submit(currentSpeedDial, currentHomeSections.toList(), showLoadingFooter = false)
+            }.onFailure {
+                isLoadingMoreHome = false
+                homeFeedAdapter.submit(currentSpeedDial, currentHomeSections.toList(), showLoadingFooter = false)
+            }
+        }
+    }
+
+    // ---- SEARCH TAB (LETTER-BY-LETTER SUGGESTIONS + GOOGLE HISTORY SYNC) ----
 
     private fun showRecentSearchesState() {
         rvSearchFilters.visibility = View.GONE
         rvSearchResults.visibility = View.GONE
         tvSearchStatus.visibility = View.GONE
         recentSearchesContainer.visibility = View.VISIBLE
-        loadRecentSearches()
+        recentHeaderRow.visibility = View.VISIBLE
+        tvSearchHeaderLabel.text = if (AccountPrefs.isLoggedIn()) "Recent searches (Synced)" else "Recent searches"
+        btnClearRecentSearches.visibility = View.VISIBLE
+        loadRecentSearches(fetchRemote = true)
     }
 
-    private fun loadRecentSearches() {
+    private fun loadRecentSearches(fetchRemote: Boolean = true) {
         lifecycleScope.launch {
-            val recent = withContext(Dispatchers.IO) { libraryDb.getRecentSearches() }
-            recentSearchAdapter.submit(recent)
-            if (recent.isEmpty()) {
-                recentSearchesContainer.visibility = View.GONE
-                if (lastSearchQuery.isBlank()) {
-                    tvSearchStatus.text = "Search songs, videos, albums, or playlists"
-                    tvSearchStatus.visibility = View.VISIBLE
+            val local = withContext(Dispatchers.IO) { libraryDb.getRecentSearches() }
+            renderMergedSearchHistory(local, remoteSearchEntries)
+
+            if (fetchRemote && AccountPrefs.isLoggedIn()) {
+                val remote = runCatching { SonicPulseEngine.getRemoteSearchHistory() }.getOrDefault(emptyList())
+                if (etSearch.text.isNullOrBlank()) {
+                    remoteSearchEntries = remote
+                    renderMergedSearchHistory(local, remote)
                 }
-            } else if (lastSearchQuery.isBlank()) {
-                recentSearchesContainer.visibility = View.VISIBLE
-                tvSearchStatus.visibility = View.GONE
             }
         }
     }
 
+    private fun renderMergedSearchHistory(local: List<String>, remote: List<RemoteSearchEntry>) {
+        if (!etSearch.text.isNullOrBlank()) return
+        val seen = HashSet<String>()
+        val rows = mutableListOf<SearchSuggestionRow>()
+
+        // Remote Google account YouTube Music searches first (shows searches done outside SonicPulse!)
+        for (entry in remote) {
+            if (seen.add(entry.query.lowercase())) {
+                rows.add(SearchSuggestionRow.History(entry.query, entry.feedbackToken))
+            }
+        }
+        // Then local SQLite recent searches
+        for (q in local) {
+            if (seen.add(q.lowercase())) {
+                rows.add(SearchSuggestionRow.History(q, feedbackToken = null))
+            }
+        }
+
+        searchSuggestionAdapter.submitList(rows)
+        if (rows.isEmpty()) {
+            recentSearchesContainer.visibility = View.GONE
+            tvSearchStatus.text = "Search songs, videos, albums, or playlists"
+            tvSearchStatus.visibility = View.VISIBLE
+        } else {
+            recentSearchesContainer.visibility = View.VISIBLE
+            tvSearchStatus.visibility = View.GONE
+        }
+    }
+
+    private fun triggerLiveSuggestions(query: String) {
+        suggestionJob?.cancel()
+        rvSearchFilters.visibility = View.GONE
+        rvSearchResults.visibility = View.GONE
+        tvSearchStatus.visibility = View.GONE
+        recentSearchesContainer.visibility = View.VISIBLE
+        recentHeaderRow.visibility = View.VISIBLE
+        tvSearchHeaderLabel.text = "Suggestions"
+        btnClearRecentSearches.visibility = View.GONE
+
+        suggestionJob = lifecycleScope.launch {
+            delay(170L) // Ultra-responsive, zero-lag debounce
+            val res = SonicPulseEngine.getSearchSuggestions(query)
+            if (etSearch.text?.toString()?.trim() != query) return@launch
+
+            val rows = mutableListOf<SearchSuggestionRow>()
+            res.queries.forEach { rows.add(SearchSuggestionRow.Suggestion(it)) }
+            res.items.forEach { item ->
+                when (item) {
+                    is SearchResultItem.Song -> rows.add(
+                        SearchSuggestionRow.SongMatch(item.song, favoriteUrls.contains(item.song.url))
+                    )
+                    is SearchResultItem.Collection -> rows.add(SearchSuggestionRow.CollectionMatch(item.card))
+                }
+            }
+            if (rows.isEmpty()) {
+                rows.add(SearchSuggestionRow.Suggestion(query))
+            }
+            searchSuggestionAdapter.submitList(rows)
+        }
+    }
+
     private fun executeSearch(query: String, recordHistory: Boolean) {
+        suggestionJob?.cancel()
         lastSearchQuery = query
         hideKeyboard()
         recentSearchesContainer.visibility = View.GONE
@@ -581,119 +969,280 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // ---- LIBRARY TAB ----
+    // ---- LIBRARY TAB (METROLIST GRID/LIST + SMART CARDS + GOOGLE SYNC) ----
 
-    private fun rebuildLibraryFilters() {
-        libraryFilters = if (AccountPrefs.isLoggedIn()) {
-            listOf(
-                LibraryFilter.FAVORITES,
-                LibraryFilter.RECENT,
-                LibraryFilter.LIKED_YTM,
-                LibraryFilter.PLAYLISTS_YTM
+    private fun syncGoogleAccountInBackground() {
+        if (!AccountPrefs.isLoggedIn()) return
+        lifecycleScope.launch(Dispatchers.IO) {
+            val likedJob = async { runCatching { SonicPulseEngine.getLikedSongs() }.getOrDefault(emptyList()) }
+            val historyJob = async { runCatching { SonicPulseEngine.getRemoteHistory() }.getOrDefault(emptyList()) }
+            val playlistsJob = async { runCatching { SonicPulseEngine.getUserPlaylists() }.getOrDefault(emptyList()) }
+            val albumsJob = async { runCatching { SonicPulseEngine.getLikedAlbums() }.getOrDefault(emptyList()) }
+            val artistsJob = async { runCatching { SonicPulseEngine.getLibraryArtists() }.getOrDefault(emptyList()) }
+
+            val remoteLikes = likedJob.await()
+            val remoteHistory = historyJob.await()
+            val remotePlaylists = playlistsJob.await()
+            val remoteAlbums = albumsJob.await()
+            val remoteArtists = artistsJob.await()
+
+            if (remoteLikes.isNotEmpty()) libraryDb.upsertRemoteLikedSongs(remoteLikes)
+            if (remoteHistory.isNotEmpty()) libraryDb.mergeRemoteHistory(remoteHistory)
+
+            cachedLikedSongs = libraryDb.getFavorites()
+            cachedHistorySongs = libraryDb.getHistory()
+            cachedPlaylists = (libraryDb.getLocalPlaylists() + remotePlaylists).distinctBy { it.browseId }
+            cachedAlbums = remoteAlbums
+            cachedArtists = remoteArtists
+            remoteLibrarySynced = true
+
+            val favs = libraryDb.getFavoriteUrls()
+            withContext(Dispatchers.Main) {
+                favoriteUrls = favs
+                searchResultAdapter.updateFavorites(favs)
+                if (currentTab == MainTab.LIBRARY) {
+                    renderLibraryItems()
+                }
+            }
+        }
+    }
+
+    private fun loadLibraryTab(forceRemote: Boolean) {
+        libraryLoadJob?.cancel()
+        libraryLoadJob = lifecycleScope.launch {
+            val (localLikes, localHistory, localPlaylists, favUrls) = withContext(Dispatchers.IO) {
+                Quad(
+                    libraryDb.getFavorites(),
+                    libraryDb.getHistory(),
+                    libraryDb.getLocalPlaylists(),
+                    libraryDb.getFavoriteUrls()
+                )
+            }
+            favoriteUrls = favUrls
+            cachedLikedSongs = localLikes
+            cachedHistorySongs = localHistory
+            if (cachedPlaylists.isEmpty()) {
+                cachedPlaylists = localPlaylists
+            } else {
+                cachedPlaylists = (localPlaylists + cachedPlaylists).distinctBy { it.browseId }
+            }
+            renderLibraryItems()
+
+            if ((forceRemote || !remoteLibrarySynced) && AccountPrefs.isLoggedIn()) {
+                if (!swipeRefreshLibrary.isRefreshing) progressBar.visibility = View.VISIBLE
+                withContext(Dispatchers.IO) {
+                    val likedJob = async { runCatching { SonicPulseEngine.getLikedSongs() }.getOrDefault(emptyList()) }
+                    val historyJob = async { runCatching { SonicPulseEngine.getRemoteHistory() }.getOrDefault(emptyList()) }
+                    val playlistsJob = async { runCatching { SonicPulseEngine.getUserPlaylists() }.getOrDefault(emptyList()) }
+                    val albumsJob = async { runCatching { SonicPulseEngine.getLikedAlbums() }.getOrDefault(emptyList()) }
+                    val artistsJob = async { runCatching { SonicPulseEngine.getLibraryArtists() }.getOrDefault(emptyList()) }
+
+                    val remoteLikes = likedJob.await()
+                    val remoteHistory = historyJob.await()
+                    val remotePlaylists = playlistsJob.await()
+                    val remoteAlbums = albumsJob.await()
+                    val remoteArtists = artistsJob.await()
+
+                    if (remoteLikes.isNotEmpty()) libraryDb.upsertRemoteLikedSongs(remoteLikes)
+                    if (remoteHistory.isNotEmpty()) libraryDb.mergeRemoteHistory(remoteHistory)
+
+                    cachedLikedSongs = libraryDb.getFavorites()
+                    cachedHistorySongs = libraryDb.getHistory()
+                    cachedPlaylists = (libraryDb.getLocalPlaylists() + remotePlaylists).distinctBy { it.browseId }
+                    cachedAlbums = remoteAlbums
+                    cachedArtists = remoteArtists
+                    favoriteUrls = libraryDb.getFavoriteUrls()
+                    remoteLibrarySynced = true
+                }
+                progressBar.visibility = View.GONE
+                swipeRefreshLibrary.isRefreshing = false
+                renderLibraryItems()
+            } else {
+                swipeRefreshLibrary.isRefreshing = false
+            }
+        }
+    }
+
+    private fun renderLibraryItems() {
+        val cachedIds = DirectAudioCache.getCachedVideoIds()
+        val smartCards = listOf(
+            LibraryItem.SmartCard(
+                id = SmartLibraryId.LIKED,
+                title = "Liked",
+                subtitle = "${cachedLikedSongs.size} songs",
+                gradientRes = R.drawable.bg_grad_liked,
+                iconRes = R.drawable.ic_heart_filled
+            ),
+            LibraryItem.SmartCard(
+                id = SmartLibraryId.CACHED,
+                title = "Cached",
+                subtitle = "${cachedIds.size} offline",
+                gradientRes = R.drawable.bg_grad_cached,
+                iconRes = R.drawable.ic_cached
+            ),
+            LibraryItem.SmartCard(
+                id = SmartLibraryId.TOP_100,
+                title = "My top 100",
+                subtitle = "Most played",
+                gradientRes = R.drawable.bg_grad_top100,
+                iconRes = R.drawable.ic_trending
+            ),
+            LibraryItem.SmartCard(
+                id = SmartLibraryId.HISTORY,
+                title = "History",
+                subtitle = "${cachedHistorySongs.size} played",
+                gradientRes = R.drawable.bg_grad_history,
+                iconRes = R.drawable.ic_history
             )
+        )
+
+        val q = libraryQuery.lowercase()
+        val items = mutableListOf<LibraryItem>()
+
+        when (activeLibraryFilter) {
+            LibraryFilter.ALL -> {
+                items.addAll(smartCards.filter { q.isEmpty() || it.title.lowercase().contains(q) })
+                val collections = sortCollections(
+                    (cachedPlaylists + cachedAlbums + cachedArtists).distinctBy { it.browseId }
+                ).filter { q.isEmpty() || it.title.lowercase().contains(q) || it.subtitle.lowercase().contains(q) }
+                collections.forEach { items.add(LibraryItem.Collection(it)) }
+            }
+
+            LibraryFilter.PLAYLISTS -> {
+                items.addAll(smartCards.filter { q.isEmpty() || it.title.lowercase().contains(q) })
+                sortCollections(cachedPlaylists)
+                    .filter { q.isEmpty() || it.title.lowercase().contains(q) }
+                    .forEach { items.add(LibraryItem.Collection(it)) }
+            }
+
+            LibraryFilter.TRACKS -> {
+                val combined = (cachedLikedSongs + cachedHistorySongs).distinctBy { it.videoId }
+                sortSongs(combined)
+                    .filter { q.isEmpty() || it.title.lowercase().contains(q) || it.artist.lowercase().contains(q) }
+                    .forEach { items.add(LibraryItem.Song(it, favoriteUrls.contains(it.url))) }
+            }
+
+            LibraryFilter.ARTISTS -> {
+                sortCollections(cachedArtists)
+                    .filter { q.isEmpty() || it.title.lowercase().contains(q) }
+                    .forEach { items.add(LibraryItem.Collection(it)) }
+            }
+
+            LibraryFilter.ALBUMS -> {
+                sortCollections(cachedAlbums)
+                    .filter { q.isEmpty() || it.title.lowercase().contains(q) }
+                    .forEach { items.add(LibraryItem.Collection(it)) }
+            }
+        }
+
+        libraryAdapter.submitList(items)
+        if (items.isEmpty()) {
+            tvLibraryStatus.text = when (activeLibraryFilter) {
+                LibraryFilter.ARTISTS -> if (AccountPrefs.isLoggedIn()) "No library artists yet" else "Sign in with Google to sync Artists"
+                LibraryFilter.ALBUMS -> if (AccountPrefs.isLoggedIn()) "No saved albums yet" else "Sign in with Google to sync Albums"
+                LibraryFilter.TRACKS -> "Play or like tracks to see them here"
+                else -> "Nothing matching \"$libraryQuery\""
+            }
+            tvLibraryStatus.visibility = View.VISIBLE
         } else {
-            listOf(LibraryFilter.FAVORITES, LibraryFilter.RECENT)
+            tvLibraryStatus.visibility = View.GONE
         }
-        if (activeLibraryFilter !in libraryFilters) {
-            activeLibraryFilter = LibraryFilter.FAVORITES
+    }
+
+    private fun sortCollections(list: List<BrowseCardItem>): List<BrowseCardItem> {
+        val sorted = when (librarySortMode) {
+            SortMode.NAME -> list.sortedBy { it.title.lowercase() }
+            SortMode.DATE_ADDED, SortMode.RECENT -> list
         }
-        libraryFilterAdapter.submit(
-            libraryFilters.map { it.label },
-            libraryFilters.indexOf(activeLibraryFilter).coerceAtLeast(0)
+        return if (librarySortMode == SortMode.NAME && librarySortDesc) sorted.reversed() else sorted
+    }
+
+    private fun sortSongs(list: List<SongItem>): List<SongItem> {
+        val sorted = when (librarySortMode) {
+            SortMode.NAME -> list.sortedBy { it.title.lowercase() }
+            SortMode.DATE_ADDED, SortMode.RECENT -> list
+        }
+        return if (librarySortMode == SortMode.NAME && librarySortDesc) sorted.reversed() else sorted
+    }
+
+    private fun updateLibraryToolbarUi() {
+        tvLibrarySortLabel.text = librarySortMode.label
+        btnLibrarySortDir.rotation = if (librarySortDesc) 180f else 0f
+        btnLibraryViewToggle.setImageResource(
+            if (libraryAdapter.isGridMode) R.drawable.ic_list_view else R.drawable.ic_grid_view
         )
     }
 
-    private fun loadLibraryTab() {
-        libraryLoadJob?.cancel()
-        tvLibraryStatus.visibility = View.GONE
-
-        when (activeLibraryFilter) {
-            LibraryFilter.FAVORITES -> {
-                rvLibrary.adapter = librarySongAdapter
-                libraryLoadJob = lifecycleScope.launch {
-                    val favs = withContext(Dispatchers.IO) { libraryDb.getFavorites() }
-                    favoriteUrls = favs.map { it.url }.toSet()
-                    librarySongAdapter.submitList(favs, favoriteUrls)
-                    if (favs.isEmpty()) {
-                        tvLibraryStatus.text = "No favorites yet • Tap the heart icon on any song"
-                        tvLibraryStatus.visibility = View.VISIBLE
-                    }
-                }
+    private fun showLibrarySortDialog() {
+        val modes = SortMode.entries
+        val labels = modes.map { it.label }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Sort by")
+            .setSingleChoiceItems(labels, modes.indexOf(librarySortMode)) { dialog, which ->
+                librarySortMode = modes[which]
+                AccountPrefs.librarySortMode = librarySortMode.key
+                updateLibraryToolbarUi()
+                renderLibraryItems()
+                dialog.dismiss()
             }
-
-            LibraryFilter.RECENT -> {
-                rvLibrary.adapter = librarySongAdapter
-                libraryLoadJob = lifecycleScope.launch {
-                    val (history, favs) = withContext(Dispatchers.IO) {
-                        libraryDb.getHistory() to libraryDb.getFavoriteUrls()
-                    }
-                    favoriteUrls = favs
-                    librarySongAdapter.submitList(history, favoriteUrls)
-                    if (history.isEmpty()) {
-                        tvLibraryStatus.text = "No recently played tracks yet"
-                        tvLibraryStatus.visibility = View.VISIBLE
-                    }
-                }
-            }
-
-            LibraryFilter.LIKED_YTM -> {
-                rvLibrary.adapter = librarySongAdapter
-                progressBar.visibility = View.VISIBLE
-                tvLibraryStatus.text = "Loading YouTube Music Liked Songs..."
-                tvLibraryStatus.visibility = View.VISIBLE
-                libraryLoadJob = lifecycleScope.launch {
-                    runCatching { SonicPulseEngine.getLikedSongs() }
-                        .onSuccess { songs ->
-                            progressBar.visibility = View.GONE
-                            librarySongAdapter.submitList(songs, favoriteUrls)
-                            if (songs.isEmpty()) {
-                                tvLibraryStatus.text = "No liked songs found on your YouTube Music account"
-                                tvLibraryStatus.visibility = View.VISIBLE
-                            } else {
-                                tvLibraryStatus.visibility = View.GONE
-                            }
-                        }
-                        .onFailure { err ->
-                            progressBar.visibility = View.GONE
-                            tvLibraryStatus.text = "Failed to load Liked Songs: ${err.localizedMessage}"
-                            tvLibraryStatus.visibility = View.VISIBLE
-                        }
-                }
-            }
-
-            LibraryFilter.PLAYLISTS_YTM -> {
-                rvLibrary.adapter = libraryCollectionAdapter
-                progressBar.visibility = View.VISIBLE
-                tvLibraryStatus.text = "Loading YouTube Music Playlists..."
-                tvLibraryStatus.visibility = View.VISIBLE
-                libraryLoadJob = lifecycleScope.launch {
-                    runCatching { SonicPulseEngine.getUserPlaylists() }
-                        .onSuccess { playlists ->
-                            progressBar.visibility = View.GONE
-                            libraryCollectionAdapter.submit(
-                                playlists.map { SearchResultItem.Collection(it) },
-                                favoriteUrls
-                            )
-                            if (playlists.isEmpty()) {
-                                tvLibraryStatus.text = "No playlists found on your YouTube Music account"
-                                tvLibraryStatus.visibility = View.VISIBLE
-                            } else {
-                                tvLibraryStatus.visibility = View.GONE
-                            }
-                        }
-                        .onFailure { err ->
-                            progressBar.visibility = View.GONE
-                            tvLibraryStatus.text = "Failed to load Playlists: ${err.localizedMessage}"
-                            tvLibraryStatus.visibility = View.VISIBLE
-                        }
-                }
-            }
-        }
+            .show()
     }
 
-    // ---- COLLECTION (ALBUM / PLAYLIST) BOTTOM SHEET ----
+    private fun closeLibrarySearch() {
+        librarySearchBar.visibility = View.GONE
+        etLibrarySearch.setText("")
+        libraryQuery = ""
+        hideKeyboard()
+        renderLibraryItems()
+    }
 
-    private fun openCollectionSheet(card: BrowseCardItem) {
+    private fun showCreatePlaylistDialog() {
+        val input = EditText(this).apply {
+            hint = "Playlist name"
+            setTextColor(Color.WHITE)
+            setHintTextColor(getColor(R.color.text_muted))
+            setPadding(48, 32, 48, 24)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("New playlist")
+            .setView(input)
+            .setPositiveButton("Create") { _, _ ->
+                val title = input.text.toString().trim()
+                if (title.isEmpty()) return@setPositiveButton
+                lifecycleScope.launch {
+                    val created = withContext(Dispatchers.IO) {
+                        if (AccountPrefs.isLoggedIn()) {
+                            val remoteRes = SonicPulseEngine.createRemotePlaylist(title)
+                            remoteRes.getOrNull()?.let { remoteId ->
+                                BrowseCardItem(
+                                    browseId = "VL$remoteId",
+                                    title = title,
+                                    subtitle = "YouTube Music Playlist",
+                                    thumbnailUrl = null
+                                )
+                            } ?: libraryDb.createLocalPlaylist(title)
+                        } else {
+                            libraryDb.createLocalPlaylist(title)
+                        }
+                    }
+                    cachedPlaylists = (listOf(created) + cachedPlaylists).distinctBy { it.browseId }
+                    renderLibraryItems()
+                    Toast.makeText(this@MainActivity, "Created \"$title\"", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    // ---- SMART LIBRARY & COLLECTION BOTTOM SHEETS ----
+
+    private fun openSmartLibrarySheet(smartId: SmartLibraryId) {
+        val title = when (smartId) {
+            SmartLibraryId.LIKED -> "Liked Songs"
+            SmartLibraryId.CACHED -> "Cached Offline"
+            SmartLibraryId.TOP_100 -> "My Top 100"
+            SmartLibraryId.HISTORY -> "Listening History"
+        }
         val dialog = BottomSheetDialog(this)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -701,10 +1250,10 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, 28, 0, 24)
         }
         val header = TextView(this).apply {
-            text = card.title
+            text = title
             setTextColor(Color.WHITE)
-            textSize = 18f
-            setPadding(44, 6, 44, 14)
+            textSize = 19f
+            setPadding(44, 6, 44, 16)
         }
         root.addView(header)
 
@@ -725,7 +1274,92 @@ class MainActivity : AppCompatActivity() {
         val rv = RecyclerView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                (resources.displayMetrics.heightPixels * 0.6f).toInt()
+                (resources.displayMetrics.heightPixels * 0.62f).toInt()
+            )
+            layoutManager = LinearLayoutManager(this@MainActivity)
+            visibility = View.GONE
+        }
+        val sheetAdapter = SongAdapter(
+            onClick = { songs, idx ->
+                playQueue(songs, idx)
+                dialog.dismiss()
+            },
+            onFavoriteClick = { song -> toggleFavorite(song) }
+        )
+        rv.adapter = sheetAdapter
+        root.addView(rv)
+        dialog.setContentView(root)
+        dialog.show()
+
+        lifecycleScope.launch {
+            val songs = withContext(Dispatchers.IO) {
+                when (smartId) {
+                    SmartLibraryId.LIKED -> {
+                        if (AccountPrefs.isLoggedIn()) {
+                            val remote = runCatching { SonicPulseEngine.getLikedSongs() }.getOrDefault(emptyList())
+                            if (remote.isNotEmpty()) libraryDb.upsertRemoteLikedSongs(remote)
+                        }
+                        libraryDb.getFavorites()
+                    }
+                    SmartLibraryId.CACHED -> {
+                        libraryDb.getSongsByVideoIds(DirectAudioCache.getCachedVideoIds())
+                    }
+                    SmartLibraryId.TOP_100 -> {
+                        libraryDb.getTopPlayedSongs(100)
+                    }
+                    SmartLibraryId.HISTORY -> {
+                        if (AccountPrefs.isLoggedIn()) {
+                            val remote = runCatching { SonicPulseEngine.getRemoteHistory() }.getOrDefault(emptyList())
+                            if (remote.isNotEmpty()) libraryDb.mergeRemoteHistory(remote)
+                        }
+                        libraryDb.getHistory()
+                    }
+                }
+            }
+            progress.visibility = View.GONE
+            if (songs.isEmpty()) {
+                status.text = "No tracks in $title yet."
+                status.visibility = View.VISIBLE
+            } else {
+                rv.visibility = View.VISIBLE
+                sheetAdapter.submitSongs(songs, favoriteUrls)
+            }
+        }
+    }
+
+    private fun openCollectionSheet(card: BrowseCardItem) {
+        val dialog = BottomSheetDialog(this)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(getColor(R.color.surface_dark))
+            setPadding(0, 28, 0, 24)
+        }
+        val header = TextView(this).apply {
+            text = card.title
+            setTextColor(Color.WHITE)
+            textSize = 19f
+            setPadding(44, 6, 44, 16)
+        }
+        root.addView(header)
+
+        val progress = ProgressBar(this).apply {
+            isIndeterminate = true
+            setPadding(0, 32, 0, 32)
+        }
+        root.addView(progress)
+
+        val status = TextView(this).apply {
+            setTextColor(getColor(R.color.text_secondary))
+            textSize = 14f
+            setPadding(44, 24, 44, 24)
+            visibility = View.GONE
+        }
+        root.addView(status)
+
+        val rv = RecyclerView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                (resources.displayMetrics.heightPixels * 0.62f).toInt()
             )
             layoutManager = LinearLayoutManager(this@MainActivity)
             visibility = View.GONE
@@ -744,22 +1378,26 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
 
         lifecycleScope.launch {
-            runCatching { SonicPulseEngine.getCollectionSongs(card.browseId) }
-                .onSuccess { songs ->
-                    progress.visibility = View.GONE
-                    if (songs.isEmpty()) {
-                        status.text = "No tracks found in ${card.title}"
-                        status.visibility = View.VISIBLE
-                    } else {
-                        rv.visibility = View.VISIBLE
-                        sheetAdapter.submitList(songs, favoriteUrls)
-                    }
+            runCatching {
+                if (card.browseId.startsWith("LOCAL_PL_")) {
+                    withContext(Dispatchers.IO) { libraryDb.getLocalPlaylistSongs(card.browseId) }
+                } else {
+                    SonicPulseEngine.getCollectionSongs(card.browseId)
                 }
-                .onFailure { err ->
-                    progress.visibility = View.GONE
-                    status.text = "Could not load tracks: ${err.localizedMessage}"
+            }.onSuccess { songs ->
+                progress.visibility = View.GONE
+                if (songs.isEmpty()) {
+                    status.text = "No tracks found in ${card.title}"
                     status.visibility = View.VISIBLE
+                } else {
+                    rv.visibility = View.VISIBLE
+                    sheetAdapter.submitSongs(songs, favoriteUrls)
                 }
+            }.onFailure { err ->
+                progress.visibility = View.GONE
+                status.text = "Could not load tracks: ${err.localizedMessage}"
+                status.visibility = View.VISIBLE
+            }
         }
     }
 
@@ -779,7 +1417,7 @@ class MainActivity : AppCompatActivity() {
                     error(R.drawable.ic_account)
                 }
             } else {
-                val pad = (4 * resources.displayMetrics.density).toInt()
+                val pad = (5 * resources.displayMetrics.density).toInt()
                 view.setPadding(pad, pad, pad, pad)
                 view.setImageResource(R.drawable.ic_account)
             }
@@ -793,10 +1431,11 @@ class MainActivity : AppCompatActivity() {
                 append(AccountPrefs.accountName.ifBlank { "Google Account Connected" })
                 if (AccountPrefs.accountHandle.isNotBlank()) append("\n${AccountPrefs.accountHandle}")
                 if (AccountPrefs.accountEmail.isNotBlank()) append("\n${AccountPrefs.accountEmail}")
-                append("\n\nBotGuard PO Token: Automatic (isolated process)")
+                append("\n\nSynced: Likes, History, Search History & Playlists")
+                append("\nBotGuard PO Token: Automatic (isolated process)")
             }
         } else {
-            "Sign in with your Google Account to access personalized YouTube Music recommendations, Liked Songs, and Playlists.\n\nSigned-out playback also works automatically with BotGuard PO Tokens."
+            "Sign in with your Google Account to sync Likes, Listening History, Search History, Playlists, Artists & Albums with YouTube Music.\n\nSigned-out playback also works automatically with BotGuard PO Tokens."
         }
 
         val builder = AlertDialog.Builder(this)
@@ -805,18 +1444,24 @@ class MainActivity : AppCompatActivity() {
             .setNegativeButton("Close", null)
 
         if (loggedIn) {
-            builder.setPositiveButton("Refresh Feed") { _, _ ->
+            builder.setPositiveButton("Sync Now") { _, _ ->
                 activeHomeChipIndex = -1
+                remoteLibrarySynced = false
                 loadHomeFeed(force = true)
+                syncGoogleAccountInBackground()
+                Toast.makeText(this, "Syncing YouTube Music account...", Toast.LENGTH_SHORT).show()
             }
             builder.setNeutralButton("Sign Out") { _, _ ->
                 lifecycleScope.launch {
                     AuthManager.signOut()
+                    remoteSearchEntries = emptyList()
+                    cachedAlbums = emptyList()
+                    cachedArtists = emptyList()
+                    remoteLibrarySynced = false
                     updateAccountAvatars()
-                    rebuildLibraryFilters()
                     activeHomeChipIndex = -1
                     loadHomeFeed(force = true)
-                    if (currentTab == MainTab.LIBRARY) loadLibraryTab()
+                    if (currentTab == MainTab.LIBRARY) loadLibraryTab(forceRemote = false)
                     Toast.makeText(this@MainActivity, "Signed out", Toast.LENGTH_SHORT).show()
                 }
             }
@@ -828,13 +1473,16 @@ class MainActivity : AppCompatActivity() {
         builder.show()
     }
 
-    // ---- PLAYBACK & FAVORITES ----
+    // ---- PLAYBACK & BIDIRECTIONAL FAVORITE SYNC ----
 
     private fun refreshFavoriteUrls() {
         lifecycleScope.launch {
             favoriteUrls = withContext(Dispatchers.IO) { libraryDb.getFavoriteUrls() }
-            librarySongAdapter.updateFavorites(favoriteUrls)
             searchResultAdapter.updateFavorites(favoriteUrls)
+            if (currentTab == MainTab.LIBRARY) {
+                cachedLikedSongs = withContext(Dispatchers.IO) { libraryDb.getFavorites() }
+                renderLibraryItems()
+            }
         }
     }
 
@@ -842,13 +1490,17 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val isNowFav = withContext(Dispatchers.IO) { libraryDb.toggleFavorite(song) }
             favoriteUrls = if (isNowFav) favoriteUrls + song.url else favoriteUrls - song.url
-            if (currentTab == MainTab.LIBRARY && activeLibraryFilter == LibraryFilter.FAVORITES) {
-                loadLibraryTab()
-            } else {
-                librarySongAdapter.updateFavorites(favoriteUrls)
-                searchResultAdapter.updateFavorites(favoriteUrls)
+            searchResultAdapter.updateFavorites(favoriteUrls)
+            if (currentTab == MainTab.LIBRARY) {
+                cachedLikedSongs = withContext(Dispatchers.IO) { libraryDb.getFavorites() }
+                renderLibraryItems()
             }
             mediaController?.sendCustomCommand(PlaybackService.CMD_REFRESH_CONTROLS, Bundle.EMPTY)
+
+            // Sync Like/Unlike bidirectionally to YouTube Music!
+            launch(Dispatchers.IO) {
+                runCatching { SonicPulseEngine.syncLikeToYouTube(song.videoId, isNowFav) }
+            }
         }
     }
 
@@ -875,12 +1527,16 @@ class MainActivity : AppCompatActivity() {
             MediaItem.Builder()
                 .setMediaId(item.url)
                 .setUri(item.url)
-                .setCustomCacheKey(item.url)
                 .setMediaMetadata(metadata)
                 .build()
         }
 
-        miniPlayer.visibility = View.VISIBLE
+        if (miniPlayer.visibility != View.VISIBLE) {
+            miniPlayer.alpha = 0f
+            miniPlayer.translationY = 40f
+            miniPlayer.visibility = View.VISIBLE
+            miniPlayer.animate().alpha(1f).translationY(0f).setDuration(220).start()
+        }
         progressBar.visibility = View.VISIBLE
         controller.setMediaItems(mediaItems, startIndex, 0L)
         controller.prepare()
@@ -933,6 +1589,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun hideKeyboard() {
         val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-        imm.hideSoftInputFromWindow(etSearch.windowToken, 0)
+        currentFocus?.windowToken?.let { imm.hideSoftInputFromWindow(it, 0) }
+            ?: imm.hideSoftInputFromWindow(etSearch.windowToken, 0)
     }
+
+    private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 }

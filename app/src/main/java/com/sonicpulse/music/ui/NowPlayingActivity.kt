@@ -4,6 +4,9 @@ import android.content.ComponentName
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
@@ -16,9 +19,14 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.ColorUtils
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.core.widget.ImageViewCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaItem
@@ -26,6 +34,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import androidx.palette.graphics.Palette
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import coil.load
@@ -52,6 +61,7 @@ class NowPlayingActivity : AppCompatActivity() {
     private var mediaController: MediaController? = null
     private lateinit var libraryDb: LibraryDatabase
 
+    private lateinit var rootContainer: LinearLayout
     private lateinit var btnCollapse: ImageButton
     private lateinit var tvSleepBadge: TextView
     private lateinit var ivArtwork: ImageView
@@ -83,10 +93,12 @@ class NowPlayingActivity : AppCompatActivity() {
     private var sleepTimerJob: Job? = null
     private var isUserSeeking = false
     private var isCurrentFav = false
+    private var lastArtUrl: String? = null
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             btnPlayPause.setImageResource(if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play)
+            animateArtworkState(isPlaying)
             if (isPlaying) startProgressLoop() else {
                 progressJob?.cancel()
                 updateProgress()
@@ -120,10 +132,15 @@ class NowPlayingActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
+        )
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_now_playing)
         libraryDb = LibraryDatabase.get(this)
 
+        rootContainer = findViewById(R.id.nowPlayingRoot)
         btnCollapse = findViewById(R.id.btnCollapse)
         tvSleepBadge = findViewById(R.id.tvSleepBadge)
         ivArtwork = findViewById(R.id.ivNowArtwork)
@@ -151,7 +168,26 @@ class NowPlayingActivity : AppCompatActivity() {
         ivRepeat = findViewById(R.id.ivNowRepeat)
         tvRepeatLabel = findViewById(R.id.tvNowRepeatLabel)
 
+        val basePadH = rootContainer.paddingLeft
+        val basePadTop = rootContainer.paddingTop
+        val basePadBottom = rootContainer.paddingBottom
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { v, insets ->
+            val sys = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            v.setPadding(basePadH, basePadTop + sys.top, basePadH, basePadBottom + sys.bottom)
+            insets
+        }
+
         setupListeners()
+    }
+
+    override fun finish() {
+        super.finish()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, R.anim.stay_still, R.anim.slide_out_down)
+        } else {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(R.anim.stay_still, R.anim.slide_out_down)
+        }
     }
 
     override fun onStart() {
@@ -197,6 +233,7 @@ class NowPlayingActivity : AppCompatActivity() {
         btnCollapse.setOnClickListener { finish() }
 
         btnShare.setOnClickListener {
+            bounceView(it)
             val item = mediaController?.currentMediaItem ?: return@setOnClickListener
             val title = item.mediaMetadata.title?.toString().orEmpty()
             val url = SongItem.normalizeUrl(item.mediaId)
@@ -209,6 +246,7 @@ class NowPlayingActivity : AppCompatActivity() {
         }
 
         btnFavorite.setOnClickListener {
+            bounceView(it)
             val item = mediaController?.currentMediaItem ?: return@setOnClickListener
             val md = item.mediaMetadata
             val song = SongItem(
@@ -223,15 +261,21 @@ class NowPlayingActivity : AppCompatActivity() {
                 isCurrentFav = withContext(Dispatchers.IO) { libraryDb.toggleFavorite(song) }
                 updateFavoriteIcon()
                 mediaController?.sendCustomCommand(PlaybackService.CMD_REFRESH_CONTROLS, Bundle.EMPTY)
+                // Bidirectional YouTube Music like sync
+                launch(Dispatchers.IO) {
+                    runCatching { SonicPulseEngine.syncLikeToYouTube(song.videoId, isCurrentFav) }
+                }
             }
         }
 
         btnPlayPause.setOnClickListener {
+            bounceView(it, scale = 0.93f)
             val c = mediaController ?: return@setOnClickListener
             if (c.isPlaying) c.pause() else c.play()
         }
 
         btnPrev.setOnClickListener {
+            bounceView(it, scale = 0.92f)
             val c = mediaController ?: return@setOnClickListener
             if (c.currentPosition > 4_000L || !c.hasPreviousMediaItem()) {
                 c.seekTo(0L)
@@ -241,6 +285,7 @@ class NowPlayingActivity : AppCompatActivity() {
         }
 
         btnNext.setOnClickListener {
+            bounceView(it, scale = 0.92f)
             val c = mediaController ?: return@setOnClickListener
             if (c.hasNextMediaItem()) c.seekToNextMediaItem()
         }
@@ -292,10 +337,26 @@ class NowPlayingActivity : AppCompatActivity() {
         }
     }
 
+    private fun bounceView(view: View, scale: Float = 1.15f) {
+        view.animate().scaleX(scale).scaleY(scale).setDuration(85).withEndAction {
+            view.animate().scaleX(1f).scaleY(1f).setDuration(110).start()
+        }.start()
+    }
+
+    private fun animateArtworkState(isPlaying: Boolean) {
+        val target = if (isPlaying) 1.0f else 0.93f
+        ivArtwork.animate()
+            .scaleX(target)
+            .scaleY(target)
+            .setDuration(240)
+            .start()
+    }
+
     private fun syncAll() {
         val c = mediaController ?: return
         syncMetadata()
         btnPlayPause.setImageResource(if (c.isPlaying) R.drawable.ic_pause else R.drawable.ic_play)
+        animateArtworkState(c.isPlaying)
         pbBuffering.visibility = if (c.playbackState == Player.STATE_BUFFERING) View.VISIBLE else View.GONE
         updateRepeatUi(c.repeatMode)
         updateShuffleUi(c.shuffleModeEnabled)
@@ -309,13 +370,30 @@ class NowPlayingActivity : AppCompatActivity() {
         val md = c.mediaMetadata
         tvTitle.text = md.title ?: ""
         tvArtist.text = md.artist ?: ""
-        ivArtwork.load(md.artworkUri) {
-            size(512, 512)
-            crossfade(false)
-            transformations(RoundedCornersTransformation(28f))
-            placeholder(R.drawable.bg_rounded)
-            error(R.drawable.bg_rounded)
+
+        val artUrl = md.artworkUri?.toString()
+        if (artUrl != lastArtUrl) {
+            lastArtUrl = artUrl
+            ivArtwork.load(md.artworkUri) {
+                size(540, 540)
+                allowHardware(false) // Required for Palette extraction
+                crossfade(220)
+                transformations(RoundedCornersTransformation(34f))
+                placeholder(R.drawable.bg_rounded)
+                error(R.drawable.bg_rounded)
+                target(
+                    onSuccess = { drawable ->
+                        ivArtwork.setImageDrawable(drawable)
+                        val bmp = (drawable as? BitmapDrawable)?.bitmap
+                        if (bmp != null) applyAmbientGlassGradient(bmp)
+                    },
+                    onError = { drawable ->
+                        ivArtwork.setImageDrawable(drawable)
+                    }
+                )
+            }
         }
+
         val mediaId = item?.mediaId
         lifecycleScope.launch {
             isCurrentFav = mediaId != null && withContext(Dispatchers.IO) { libraryDb.isFavorite(mediaId) }
@@ -323,10 +401,32 @@ class NowPlayingActivity : AppCompatActivity() {
         }
     }
 
+    private fun applyAmbientGlassGradient(bitmap: android.graphics.Bitmap) {
+        Palette.from(bitmap).maximumColorCount(12).generate { palette ->
+            val baseBg = ContextCompat.getColor(this, R.color.bg_dark)
+            val dominant = palette?.getDarkMutedColor(
+                palette.getDarkVibrantColor(palette.getDominantColor(baseBg))
+            ) ?: baseBg
+            val topColor = ColorUtils.blendARGB(dominant, Color.BLACK, 0.42f)
+            val midColor = ColorUtils.blendARGB(dominant, baseBg, 0.72f)
+            val gradient = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(topColor, midColor, baseBg)
+            )
+            rootContainer.background = gradient
+        }
+    }
+
     private fun updateFavoriteIcon() {
         btnFavorite.setImageResource(
             if (isCurrentFav) R.drawable.ic_heart_filled else R.drawable.ic_heart_outline
         )
+        val tint = if (isCurrentFav) {
+            ContextCompat.getColor(this, R.color.accent_heart)
+        } else {
+            ContextCompat.getColor(this, R.color.text_primary)
+        }
+        ImageViewCompat.setImageTintList(btnFavorite, ColorStateList.valueOf(tint))
     }
 
     private fun updateShuffleUi(enabled: Boolean) {
@@ -411,10 +511,7 @@ class NowPlayingActivity : AppCompatActivity() {
             layoutManager = LinearLayoutManager(this@NowPlayingActivity)
         }
 
-        fun buildQueueItems(): MutableList<MediaItem> =
-            (0 until c.mediaItemCount).map { c.getMediaItemAt(it) }.toMutableList()
-
-        val queueItems = buildQueueItems()
+        val queueItems = (0 until c.mediaItemCount).map { c.getMediaItemAt(it) }.toMutableList()
         val adapter = object : RecyclerView.Adapter<QueueVH>() {
             override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): QueueVH {
                 val view = LayoutInflater.from(parent.context).inflate(R.layout.item_queue_song, parent, false)
@@ -439,9 +536,11 @@ class NowPlayingActivity : AppCompatActivity() {
                 holder.itemView.setOnClickListener {
                     val idx = holder.bindingAdapterPosition
                     if (idx in 0 until c.mediaItemCount) {
+                        val oldIdx = c.currentMediaItemIndex
                         c.seekTo(idx, 0L)
                         c.play()
-                        notifyDataSetChanged()
+                        if (oldIdx in queueItems.indices) notifyItemChanged(oldIdx)
+                        notifyItemChanged(idx)
                     }
                 }
                 holder.btnRemove.setOnClickListener {
@@ -525,7 +624,7 @@ class NowPlayingActivity : AppCompatActivity() {
             while (isActive) {
                 updateProgress()
                 if (mediaController?.isPlaying != true) break
-                delay(1_000L)
+                delay(500L)
             }
         }
     }

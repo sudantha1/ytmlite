@@ -7,6 +7,7 @@ import com.metrolist.innertubex.cipher.YouTubeCipherService
 import com.metrolist.innertubex.extraction.AudioQuality
 import com.metrolist.innertubex.extraction.ContentHints
 import com.metrolist.innertubex.extraction.ExtractedStream
+import com.metrolist.innertubex.extraction.PlaybackTrackingData
 import com.metrolist.innertubex.extraction.StreamExtractor
 import com.metrolist.innertubex.extraction.StreamResolveException
 import com.metrolist.innertubex.extraction.TokenProvider
@@ -43,6 +44,7 @@ data class ResolvedAudioStream(
     val url: String,
     val headers: Map<String, String>,
     val contentLengthBytes: Long? = null,
+    val itag: Int? = null,
     val mimeType: String? = null,
     val bitrate: Int? = null,
     val durationSeconds: Long? = null,
@@ -52,6 +54,7 @@ data class ResolvedAudioStream(
     val useRangeChunks: Boolean = false,
     val rangeChunkSizeBytes: Long = 1_048_576L,
     val expiresAtMs: Long,
+    val playbackTracking: PlaybackTrackingData? = null,
     val sabrBootstrap: SabrBootstrap? = null,
     val sabrTokenSupplier: (suspend () -> ByteArray?)? = null,
     val onSabrAttestationPending: (() -> Unit)? = null,
@@ -384,6 +387,7 @@ class StreamResolver(
             url = audioUrl,
             headers = headers,
             contentLengthBytes = contentLengthBytes ?: bootstrap?.contentLengthBytes,
+            itag = itag,
             mimeType = mimeType ?: bootstrap?.mimeType,
             bitrate = bitrate,
             durationSeconds = mediaMetadata?.durationSeconds ?: bootstrap?.durationMs?.div(1000L),
@@ -393,6 +397,7 @@ class StreamResolver(
             useRangeChunks = useRangeChunks,
             rangeChunkSizeBytes = rangeChunkSizeBytes,
             expiresAtMs = expiryMs,
+            playbackTracking = playbackTracking,
             sabrBootstrap = bootstrap,
             sabrTokenSupplier = tokenSupplier,
             onSabrAttestationPending = if (bootstrap != null) {
