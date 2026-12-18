@@ -29,6 +29,12 @@ import com.sonicpulse.music.data.SongItem
 
 // ---- 1. Material 3 Expressive Chip Adapter (DiffUtil) ----
 
+/**
+ * Height of one Speed Dial row in dp: the 108dp tile plus its 4dp top/bottom margins
+ * (see item_speed_dial_tile.xml). Used to size the pager to the tiles that exist.
+ */
+private const val SPEED_DIAL_ROW_DP = 116f
+
 data class ChipUi(
     val label: String,
     val selected: Boolean
@@ -431,6 +437,19 @@ class HomeFeedAdapter(
             boundKey = key
 
             val pages = songs.chunked(9)
+            // Size the pager to the tiles that actually exist. YouTube often sends a short
+            // quick-picks shelf, and a full-height box with empty rows read as "speed dial
+            // failed to load". Re-measured on page change so a short last page never leaves
+            // a gap either.
+            fun heightFor(pageIndex: Int): Int {
+                val rows = ((pages.getOrNull(pageIndex)?.size ?: 0) + 2) / 3
+                return (rows.coerceAtLeast(1) * SPEED_DIAL_ROW_DP *
+                    itemView.resources.displayMetrics.density).toInt()
+            }
+            if (viewPager.currentItem != 0) viewPager.setCurrentItem(0, false)
+            if (viewPager.layoutParams.height != heightFor(0)) {
+                viewPager.layoutParams = viewPager.layoutParams.apply { height = heightFor(0) }
+            }
             viewPager.adapter = SpeedDialPagerAdapter(pages, onSongClick)
             pageCallback?.let { viewPager.unregisterOnPageChangeCallback(it) }
 
@@ -439,6 +458,10 @@ class HomeFeedAdapter(
                 val cb = object : ViewPager2.OnPageChangeCallback() {
                     override fun onPageSelected(position: Int) {
                         renderDots(pages.size, position)
+                        val wanted = heightFor(position)
+                        if (viewPager.layoutParams.height != wanted) {
+                            viewPager.layoutParams = viewPager.layoutParams.apply { height = wanted }
+                        }
                     }
                 }
                 pageCallback = cb
@@ -501,7 +524,10 @@ class HomeFeedAdapter(
             container.removeAllViews()
             val inflater = LayoutInflater.from(container.context)
 
-            for (rowIdx in 0 until 3) {
+            // Only build rows we have tiles for. Placeholder tiles are kept inside the final
+            // row so each column stays the same width (tiles use layout_weight).
+            val rowCount = ((pageSongs.size + 2) / 3).coerceAtLeast(1)
+            for (rowIdx in 0 until rowCount) {
                 val row = LinearLayout(container.context).apply {
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,

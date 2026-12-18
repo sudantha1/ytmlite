@@ -13,7 +13,6 @@ import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -879,57 +878,39 @@ class NowPlayingActivity : AppCompatActivity() {
 
     /** Creates a playlist on the YouTube Music account when signed in, otherwise locally. */
     private fun createPlaylistAndAdd(song: SongItem, onCreated: (PlaylistOption) -> Unit) {
-        val input = EditText(this).apply {
-            hint = "Playlist name"
-            maxLines = 1
-            setTextColor(ContextCompat.getColor(this@NowPlayingActivity, R.color.text_primary))
-            setHintTextColor(ContextCompat.getColor(this@NowPlayingActivity, R.color.text_muted))
-            setPadding(dp(24), dp(16), dp(24), dp(8))
-        }
-        AlertDialog.Builder(this)
-            .setTitle(
-                if (AccountPrefs.isLoggedIn()) "New YouTube Music playlist" else "New playlist"
-            )
-            .setView(input)
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Create") { _, _ ->
-                val title = input.text.toString().trim()
-                if (title.isEmpty()) return@setPositiveButton
-                lifecycleScope.launch {
-                    val created = withContext(Dispatchers.IO) {
-                        val remoteId = if (AccountPrefs.isLoggedIn()) {
-                            runCatching { SonicPulseEngine.createRemotePlaylist(title) }
-                                .getOrNull()?.getOrNull()
-                        } else {
-                            null
-                        }
-                        if (remoteId != null) {
-                            BrowseCardItem(
-                                browseId = "VL$remoteId",
-                                title = title,
-                                subtitle = "YouTube Music Playlist",
-                                thumbnailUrl = null
-                            )
-                        } else {
-                            libraryDb.createLocalPlaylist(title)
-                        }
+        AppDialogs.showNewPlaylist(
+            activity = this,
+            onAccount = SonicPulseEngine.canSyncAccount(),
+            presetName = ""
+        ) { title ->
+            lifecycleScope.launch {
+                val created = withContext(Dispatchers.IO) {
+                    val remoteId = if (SonicPulseEngine.canSyncAccount()) {
+                        runCatching { SonicPulseEngine.createRemotePlaylist(title) }
+                            .getOrNull()?.getOrNull()
+                    } else {
+                        null
                     }
-                    val onAccount = !created.browseId.startsWith("LOCAL_PL_")
-                    Toast.makeText(
-                        this@NowPlayingActivity,
-                        if (onAccount) "Created \"$title\" on YouTube Music" else "Created \"$title\"",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                    onCreated(
-                        PlaylistOption(
-                            card = created,
-                            local = !onAccount,
-                            songCount = 0
+                    if (remoteId != null) {
+                        BrowseCardItem(
+                            browseId = "VL$remoteId",
+                            title = title,
+                            subtitle = "YouTube Music Playlist",
+                            thumbnailUrl = null
                         )
-                    )
+                    } else {
+                        libraryDb.createLocalPlaylist(title)
+                    }
                 }
+                val onAccount = !created.browseId.startsWith("LOCAL_PL_")
+                Toast.makeText(
+                    this@NowPlayingActivity,
+                    if (onAccount) "Created \"$title\" on YouTube Music" else "Created \"$title\"",
+                    Toast.LENGTH_SHORT
+                ).show()
+                onCreated(PlaylistOption(card = created, local = !onAccount, songCount = 0))
             }
-            .show()
+        }
     }
 
 

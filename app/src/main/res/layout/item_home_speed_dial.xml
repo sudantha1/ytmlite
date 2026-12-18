@@ -16,10 +16,13 @@
         android:textSize="20sp"
         android:textStyle="bold" />
 
+    <!-- ViewPager2 cannot use wrap_content, so SpeedDialVH sets this to the real row count.
+         348dp (3 rows) is only the starting value: when YouTube returns a short quick-picks
+         shelf the box used to stay 348dp tall and left a black hole above the next shelf. -->
     <androidx.viewpager2.widget.ViewPager2
         android:id="@+id/vpSpeedDial"
         android:layout_width="match_parent"
-        android:layout_height="348dp" />
+        android:layout_height="116dp" />
 
     <LinearLayout
         android:id="@+id/speedDialDots"

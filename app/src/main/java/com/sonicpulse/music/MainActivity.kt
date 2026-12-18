@@ -74,6 +74,7 @@ import com.sonicpulse.music.data.SongItem
 import com.sonicpulse.music.data.SonicPulseEngine
 import com.sonicpulse.music.player.DirectAudioCache
 import com.sonicpulse.music.player.PlaybackService
+import com.sonicpulse.music.ui.AppDialogs
 import com.sonicpulse.music.ui.ChipAdapter
 import com.sonicpulse.music.ui.HomeFeedAdapter
 import com.sonicpulse.music.ui.LibraryAdapter
@@ -1272,21 +1273,23 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun sortCollections(list: List<BrowseCardItem>): List<BrowseCardItem> {
-        val sorted = when (librarySortMode) {
-            SortMode.NAME -> list.sortedBy { it.title.lowercase() }
-            SortMode.DATE_ADDED, SortMode.RECENT -> list
+    /**
+     * Feed order arriving from the database / YouTube is already "descending" for the date-based
+     * modes (newest added, most recently played) and ascending for names, so the direction flag is
+     * interpreted per key. Used to be applied to Name only, which made the ↓ toolbar button look
+     * dead for Date added / Recently played.
+     */
+    private fun <T> applyLibraryOrder(list: List<T>, byName: (List<T>) -> List<T>): List<T> =
+        when (librarySortMode) {
+            SortMode.NAME -> if (librarySortDesc) byName(list).reversed() else byName(list)
+            SortMode.DATE_ADDED, SortMode.RECENT -> if (librarySortDesc) list else list.reversed()
         }
-        return if (librarySortMode == SortMode.NAME && librarySortDesc) sorted.reversed() else sorted
-    }
 
-    private fun sortSongs(list: List<SongItem>): List<SongItem> {
-        val sorted = when (librarySortMode) {
-            SortMode.NAME -> list.sortedBy { it.title.lowercase() }
-            SortMode.DATE_ADDED, SortMode.RECENT -> list
-        }
-        return if (librarySortMode == SortMode.NAME && librarySortDesc) sorted.reversed() else sorted
-    }
+    private fun sortCollections(list: List<BrowseCardItem>): List<BrowseCardItem> =
+        applyLibraryOrder(list) { items -> items.sortedBy { it.title.lowercase() } }
+
+    private fun sortSongs(list: List<SongItem>): List<SongItem> =
+        applyLibraryOrder(list) { items -> items.sortedBy { it.title.lowercase() } }
 
     private fun updateLibraryToolbarUi() {
         tvLibrarySortLabel.text = librarySortMode.label
@@ -1298,17 +1301,54 @@ class MainActivity : AppCompatActivity() {
 
     private fun showLibrarySortDialog() {
         val modes = SortMode.entries
-        val labels = modes.map { it.label }.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle("Sort by")
-            .setSingleChoiceItems(labels, modes.indexOf(librarySortMode)) { dialog, which ->
-                librarySortMode = modes[which]
-                AccountPrefs.librarySortMode = librarySortMode.key
+        val choices = modes.map { mode ->
+            AppDialogs.Choice(
+                id = mode.key,
+                label = mode.label,
+                desc = when (mode) {
+                    SortMode.DATE_ADDED -> "Order by the moment a track or playlist entered your library"
+                    SortMode.NAME -> "Alphabetical by title"
+                    SortMode.RECENT -> "What you played last, on top"
+                },
+                iconRes = when (mode) {
+                    SortMode.DATE_ADDED -> R.drawable.ic_history
+                    SortMode.NAME -> R.drawable.ic_list_view
+                    SortMode.RECENT -> R.drawable.ic_trending
+                }
+            )
+        }
+        val orderLabels = when (librarySortMode) {
+            SortMode.NAME -> "A → Z" to "Z → A"
+            SortMode.DATE_ADDED -> "Newest first" to "Oldest first"
+            SortMode.RECENT -> "Most recent" to "Least recent"
+        }
+        AppDialogs.showChoice(
+            activity = this,
+            title = "Sort by",
+            subtitle = "Applies to playlists, albums, artists and tracks",
+            headerIconRes = R.drawable.ic_sort_arrow,
+            choices = choices,
+            selectedId = librarySortMode.key,
+            footnote = "The ↓ icon on the Library bar flips the same order too.",
+            orderDesc = librarySortDesc,
+            orderLabels = orderLabels,
+            onSelected = { choice ->
+                val mode = SortMode.fromKey(choice.id)
+                if (mode == librarySortMode) return@showChoice
+                librarySortMode = mode
+                AccountPrefs.librarySortMode = mode.key
                 updateLibraryToolbarUi()
                 renderLibraryItems()
-                dialog.dismiss()
+                showLibrarySortDialog()
+            },
+            onOrderSelected = { descending ->
+                if (descending == librarySortDesc) return@showChoice
+                librarySortDesc = descending
+                AccountPrefs.librarySortDesc = descending
+                updateLibraryToolbarUi()
+                renderLibraryItems()
             }
-            .show()
+        )
     }
 
     private fun closeLibrarySearch() {
@@ -1320,41 +1360,53 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showCreatePlaylistDialog() {
-        val input = EditText(this).apply {
-            hint = "Playlist name"
-            setTextColor(Color.WHITE)
-            setHintTextColor(getColor(R.color.text_muted))
-            setPadding(48, 32, 48, 24)
+        AppDialogs.showNewPlaylist(
+            activity = this,
+            onAccount = SonicPulseEngine.canSyncAccount(),
+            presetName = ""
+        ) { title ->
+            createPlaylistNamed(title)
         }
-        AlertDialog.Builder(this)
-            .setTitle("New playlist")
-            .setView(input)
-            .setPositiveButton("Create") { _, _ ->
-                val title = input.text.toString().trim()
-                if (title.isEmpty()) return@setPositiveButton
-                lifecycleScope.launch {
-                    val created = withContext(Dispatchers.IO) {
-                        if (AccountPrefs.isLoggedIn()) {
-                            val remoteRes = SonicPulseEngine.createRemotePlaylist(title)
-                            remoteRes.getOrNull()?.let { remoteId ->
-                                BrowseCardItem(
-                                    browseId = "VL$remoteId",
-                                    title = title,
-                                    subtitle = "YouTube Music Playlist",
-                                    thumbnailUrl = null
-                                )
-                            } ?: libraryDb.createLocalPlaylist(title)
-                        } else {
-                            libraryDb.createLocalPlaylist(title)
-                        }
+    }
+
+    /** Creates on the YouTube Music account when possible, otherwise in the local database. */
+    private fun createPlaylistNamed(title: String, then: ((BrowseCardItem) -> Unit)? = null) {
+        lifecycleScope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                if (SonicPulseEngine.canSyncAccount()) {
+                    val remoteId = runCatching { SonicPulseEngine.createRemotePlaylist(title) }
+                        .getOrNull()?.getOrNull()
+                    if (remoteId != null) {
+                        Result.success(
+                            BrowseCardItem(
+                                browseId = "VL$remoteId",
+                                title = title,
+                                subtitle = "YouTube Music Playlist",
+                                thumbnailUrl = null
+                            )
+                        )
+                    } else {
+                        Result.success(libraryDb.createLocalPlaylist(title))
                     }
-                    cachedPlaylists = (listOf(created) + cachedPlaylists).distinctBy { it.browseId }
-                    renderLibraryItems()
-                    Toast.makeText(this@MainActivity, "Created \"$title\"", Toast.LENGTH_SHORT).show()
+                } else {
+                    Result.success(libraryDb.createLocalPlaylist(title))
                 }
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+            val created = outcome.getOrNull()
+            if (created == null) {
+                Toast.makeText(this@MainActivity, "Could not create the playlist", Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            val onAccount = !created.browseId.startsWith("LOCAL_PL_")
+            cachedPlaylists = (listOf(created) + cachedPlaylists).distinctBy { it.browseId }
+            renderLibraryItems()
+            Toast.makeText(
+                this@MainActivity,
+                if (onAccount) "Created \"$title\" on YouTube Music" else "Created \"$title\"",
+                Toast.LENGTH_SHORT
+            ).show()
+            then?.invoke(created)
+        }
     }
 
     // ---- SMART LIBRARY & COLLECTION BOTTOM SHEETS ----

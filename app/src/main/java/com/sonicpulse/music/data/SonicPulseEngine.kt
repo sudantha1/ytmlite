@@ -648,6 +648,15 @@ object SonicPulseEngine {
     }
 
     /**
+     * True when account *writes* (add-to-playlist, create playlist, like) can actually go through:
+     * a cookie session alone is not enough, InnerTube needs the SAPISID auth header. The UI uses
+     * this to promise "syncs to your account" only when it is really possible.
+     */
+    fun canSyncAccount(): Boolean = runCatching {
+        AccountPrefs.isLoggedIn() && innerTube.hasSapCookieAuth()
+    }.getOrDefault(false)
+
+    /**
      * True when a playlist can actually receive new tracks. Auto-generated YouTube Music mixes
      * (RDAMVM…, RDEM…, RD_WATCH:…) and system shelves reject `edit_playlist`, so the picker hides
      * them instead of failing with a confusing error.
