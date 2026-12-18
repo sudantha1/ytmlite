@@ -108,7 +108,7 @@
                 android:layout_marginTop="1dp"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:textColor="@color/accent_mint"
+                android:textColor="@color/text_secondary"
                 android:textSize="13sp" />
 
             <TextView
@@ -133,7 +133,7 @@
             android:paddingEnd="10dp"
             android:paddingBottom="5dp"
             android:text="LINKED"
-            android:textColor="@color/accent_mint"
+            android:textColor="@color/text_primary"
             android:textSize="10sp"
             android:textStyle="bold" />
     </LinearLayout>
@@ -214,7 +214,7 @@
                 android:layout_height="20dp"
                 android:contentDescription="Sync"
                 android:src="@drawable/ic_heart_filled"
-                app:tint="@color/accent_heart" />
+                app:tint="@color/text_secondary" />
 
             <TextView
                 android:layout_width="0dp"
@@ -256,7 +256,7 @@
                 android:layout_height="20dp"
                 android:contentDescription="Cache"
                 android:src="@drawable/ic_cached"
-                app:tint="@color/accent_mint" />
+                app:tint="@color/text_secondary" />
 
             <TextView
                 android:layout_width="0dp"
@@ -304,7 +304,7 @@
                 android:layout_height="20dp"
                 android:contentDescription="Quality"
                 android:src="@drawable/ic_tune"
-                app:tint="@color/accent_violet" />
+                app:tint="@color/text_secondary" />
 
             <TextView
                 android:layout_width="0dp"
@@ -383,7 +383,7 @@
             android:id="@+id/btnAccountSignOut"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:background="@drawable/bg_btn_danger"
+            android:background="@drawable/bg_btn_outline"
             android:clickable="true"
             android:focusable="true"
             android:minWidth="92dp"
@@ -393,7 +393,7 @@
             android:paddingBottom="12dp"
             android:gravity="center"
             android:text="Sign out"
-            android:textColor="@color/accent_danger"
+            android:textColor="@color/text_primary"
             android:textSize="13.5sp"
             android:textStyle="bold" />
 

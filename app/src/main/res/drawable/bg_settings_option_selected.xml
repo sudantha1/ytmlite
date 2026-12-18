@@ -1,17 +1,17 @@
-<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?><!-- Monochrome selected row: brighter fill + white keyline. -->
 <ripple xmlns:android="http://schemas.android.com/apk/res/android"
-    android:color="#2235D0BA">
+    android:color="#26FFFFFF">
     <item>
         <shape android:shape="rectangle">
             <gradient
                 android:angle="0"
-                android:endColor="#1F332F"
-                android:startColor="#242424"
+                android:endColor="#2E2E2E"
+                android:startColor="#262626"
                 android:type="linear" />
             <corners android:radius="18dp" />
             <stroke
                 android:width="1dp"
-                android:color="#8035D0BA" />
+                android:color="#8CFFFFFF" />
         </shape>
     </item>
 </ripple>

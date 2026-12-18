@@ -1,9 +1,9 @@
-<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?><!-- Monochrome avatar ring: white highlight fading to graphite. -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="oval">
     <gradient
         android:angle="45"
-        android:endColor="#8A5CFF"
-        android:startColor="#35D0BA"
+        android:endColor="#4D4D4D"
+        android:startColor="#FFFFFF"
         android:type="linear" />
 </shape>

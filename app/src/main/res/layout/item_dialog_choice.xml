@@ -67,5 +67,5 @@
         android:contentDescription="@null"
         android:src="@drawable/ic_check"
         android:visibility="gone"
-        app:tint="@color/accent_mint" />
+        app:tint="@color/text_primary" />
 </LinearLayout>

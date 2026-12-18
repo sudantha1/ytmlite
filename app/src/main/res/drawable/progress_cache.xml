@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?><!-- Monochrome cache gauge: grey track, white fill. -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:id="@android:id/background">
         <shape android:shape="rectangle">
@@ -12,8 +12,8 @@
                 <corners android:radius="999dp" />
                 <gradient
                     android:angle="0"
-                    android:endColor="#8A5CFF"
-                    android:startColor="#35D0BA"
+                    android:endColor="#FFFFFF"
+                    android:startColor="#B8B8B8"
                     android:type="linear" />
             </shape>
         </clip>

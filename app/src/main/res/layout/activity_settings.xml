@@ -107,7 +107,7 @@
                         android:layout_height="22dp"
                         android:contentDescription="Selected"
                         android:src="@drawable/ic_check"
-                        app:tint="@color/accent_mint" />
+                        app:tint="@color/text_primary" />
 
                     <LinearLayout
                         android:layout_width="0dp"
@@ -153,7 +153,7 @@
                         android:contentDescription="Selected"
                         android:src="@drawable/ic_check"
                         android:visibility="invisible"
-                        app:tint="@color/accent_mint" />
+                        app:tint="@color/text_primary" />
 
                     <LinearLayout
                         android:layout_width="0dp"
@@ -199,7 +199,7 @@
                         android:contentDescription="Selected"
                         android:src="@drawable/ic_check"
                         android:visibility="invisible"
-                        app:tint="@color/accent_mint" />
+                        app:tint="@color/text_primary" />
 
                     <LinearLayout
                         android:layout_width="0dp"
@@ -245,7 +245,7 @@
                         android:contentDescription="Selected"
                         android:src="@drawable/ic_check"
                         android:visibility="invisible"
-                        app:tint="@color/accent_mint" />
+                        app:tint="@color/text_primary" />
 
                     <LinearLayout
                         android:layout_width="0dp"
@@ -315,7 +315,7 @@
                         android:layout_height="22dp"
                         android:contentDescription="Cache"
                         android:src="@drawable/ic_cached"
-                        app:tint="@color/accent_mint" />
+                        app:tint="@color/text_primary" />
 
                     <TextView
                         android:layout_width="0dp"
@@ -332,7 +332,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="150 MB"
-                        android:textColor="@color/accent_mint"
+                        android:textColor="@color/text_primary"
                         android:textSize="14sp"
                         android:textStyle="bold" />
                 </LinearLayout>
@@ -458,7 +458,7 @@
                         android:id="@+id/btnClearCache"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:background="@drawable/bg_btn_danger"
+                        android:background="@drawable/bg_btn_outline"
                         android:clickable="true"
                         android:drawablePadding="5dp"
                         android:gravity="center_vertical"
@@ -467,11 +467,11 @@
                         android:paddingEnd="14dp"
                         android:paddingBottom="9dp"
                         android:text="Clear cache"
-                        android:textColor="@color/accent_danger"
+                        android:textColor="@color/text_primary"
                         android:textSize="12.5sp"
                         android:textStyle="bold"
                         app:drawableStartCompat="@drawable/ic_delete"
-                        app:drawableTint="@color/accent_danger" />
+                        app:drawableTint="@color/text_primary" />
                 </LinearLayout>
 
                 <ProgressBar
@@ -519,7 +519,7 @@
                         android:layout_height="22dp"
                         android:contentDescription="Resume"
                         android:src="@drawable/ic_music_note"
-                        app:tint="@color/accent_violet" />
+                        app:tint="@color/text_secondary" />
 
                     <LinearLayout
                         android:layout_width="0dp"

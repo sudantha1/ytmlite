@@ -161,7 +161,7 @@ object AppDialogs {
             val title = input.text.toString().trim()
             if (title.isEmpty()) {
                 footnote.text = "Give the playlist a name first"
-                footnote.setTextColor(ContextCompat.getColor(activity, R.color.accent_danger))
+                footnote.setTextColor(ContextCompat.getColor(activity, R.color.text_primary))
                 input.requestFocus()
                 return
             }
@@ -198,7 +198,7 @@ object AppDialogs {
         icon.imageTintList = ColorStateList.valueOf(
             ContextCompat.getColor(
                 activity,
-                if (selected) R.color.accent_mint else R.color.text_secondary
+                if (selected) R.color.text_primary else R.color.text_secondary
             )
         )
         row.findViewById<TextView>(R.id.tvChoiceLabel).setTextColor(

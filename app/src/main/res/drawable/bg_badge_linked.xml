@@ -1,9 +1,9 @@
-<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?><!-- Monochrome status chip (e.g. LINKED). -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
-    <solid android:color="#16302D" />
+    <solid android:color="#2E2E2E" />
     <corners android:radius="999dp" />
     <stroke
         android:width="1dp"
-        android:color="#4035D0BA" />
+        android:color="#4DFFFFFF" />
 </shape>

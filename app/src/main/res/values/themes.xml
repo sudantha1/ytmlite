@@ -17,10 +17,9 @@
     <color name="text_secondary">#B3B3B3</color>
     <color name="text_muted">#808080</color>
     <color name="divider_dark">#2A2A2A</color>
-    <!-- Accents for the Settings surface & account sheet -->
-    <color name="accent_mint">#35D0BA</color>
-    <color name="accent_violet">#8A5CFF</color>
-    <color name="accent_danger">#FF6B6B</color>
+    <!-- Settings, the account sheet and the choice/create dialogs are monochrome on purpose:
+         selected states use a brighter fill + white keyline instead of coloured accents, so no
+         accent colours are defined for them. -->
 
     <style name="Theme.SonicPulse" parent="Theme.Material3.Dark.NoActionBar">
         <item name="colorPrimary">@color/accent_pulse</item>
