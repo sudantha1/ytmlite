@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -42,19 +42,7 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew :app:assembleRelease --no-daemon 2>&1 | tee /tmp/sonicpulse-build.log; exit "${PIPESTATUS[0]}"
-
-      - name: Relay build errors
-        if: failure()
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          rm -rf /tmp/relay && mkdir -p /tmp/relay && cd /tmp/relay
-          git init -q
-          git config user.email "ci@local" && git config user.name "ci"
-          grep -E "^e: |^> Task .*FAILED|error:|FAILURE: |What went wrong" -A 2 /tmp/sonicpulse-build.log | head -n 400 > errors.txt || cp /tmp/sonicpulse-build.log errors.txt
-          git add -A && git commit -qm "build log"
-          git push -f "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/ci-build-log
+        run: ./gradlew :app:assembleRelease --no-daemon
 
       - name: Name APK
         run: cp app/build/outputs/apk/release/app-release.apk "SonicPulse-v1.0.${{ github.run_number }}.apk"
