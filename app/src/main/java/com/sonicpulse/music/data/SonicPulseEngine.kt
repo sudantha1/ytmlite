@@ -647,6 +647,41 @@ object SonicPulseEngine {
         }
     }
 
+    /**
+     * True when a playlist can actually receive new tracks. Auto-generated YouTube Music mixes
+     * (RDAMVM…, RDEM…, RD_WATCH:…) and system shelves reject `edit_playlist`, so the picker hides
+     * them instead of failing with a confusing error.
+     */
+    fun isEditablePlaylist(browseId: String): Boolean {
+        if (browseId.startsWith("LOCAL_PL_")) return true
+        val id = playlistIdOf(browseId)
+        return id.startsWith("PL") || id.startsWith("VLPL") || id.startsWith("RDCLAK")
+    }
+
+    /** Strips the InnerTube browse prefix so "VLPL123…" becomes the real playlist id "PL123…". */
+    fun playlistIdOf(browseId: String): String =
+        if (browseId.startsWith("VL")) browseId.removePrefix("VL") else browseId
+
+    /**
+     * Adds a track to the user's YouTube Music playlist (same mutation the official app uses:
+     * `browse/edit_playlist` + `Action.addVideoAction`), so the song shows up on every device
+     * signed into that account — not just inside SonicPulse.
+     */
+    suspend fun addToRemotePlaylist(browseId: String, videoId: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                check(AccountPrefs.isLoggedIn() && innerTube.hasSapCookieAuth()) {
+                    "Sign in with your Google Account first"
+                }
+                val playlistId = playlistIdOf(browseId)
+                require(playlistId.isNotBlank()) { "Invalid playlist" }
+                val response = innerTube.addToPlaylist(YouTubeClient.WEB_REMIX, playlistId, videoId)
+                check(response.status.isSuccess()) {
+                    "YouTube Music rejected the request (HTTP ${response.status.value})"
+                }
+            }
+        }
+
     suspend fun getCollectionSongs(
         browseId: String,
         fallbackThumbnailUrl: String? = null

@@ -13,6 +13,7 @@ import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -47,6 +48,7 @@ import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.common.util.concurrent.ListenableFuture
 import com.sonicpulse.music.R
 import com.sonicpulse.music.data.AccountPrefs
+import com.sonicpulse.music.data.BrowseCardItem
 import com.sonicpulse.music.data.LibraryDatabase
 import com.sonicpulse.music.data.SongItem
 import com.sonicpulse.music.data.SonicPulseEngine
@@ -617,28 +619,319 @@ class NowPlayingActivity : AppCompatActivity() {
         }
     }
 
+    private data class PlaylistOption(val card: BrowseCardItem, val local: Boolean, val songCount: Int)
+
+    private var isAddingToPlaylist = false
+
+    /**
+     * Playlist picker for the playing track. Before, this listed only SonicPulse's own local
+     * tables — so anyone signed in (whose playlists live on YouTube Music, including playlists
+     * created from the Library tab) hit "Create a local playlist in Library first". Now the
+     * account playlists are listed too, and picking one writes through `browse/edit_playlist`
+     * so the song appears on every device on that YouTube Music account.
+     */
     private fun showAddToPlaylist() {
         val song = currentSong() ?: return
-        lifecycleScope.launch {
-            val playlists = withContext(Dispatchers.IO) { libraryDb.getLocalPlaylists() }
-            if (playlists.isEmpty()) {
-                Toast.makeText(this@NowPlayingActivity, "Create a local playlist in Library first", Toast.LENGTH_LONG).show()
-                return@launch
+        val sheet = BottomSheetDialog(this)
+        val content = playlistSheetShell("Add to playlist", song.title)
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        // Wrap the list so a long playlist library stays usable: it grows with the rows but is
+        // capped at 45% of the screen, and BottomSheetDialog clips anything past its own height.
+        val maxListHeight = (resources.displayMetrics.heightPixels * 0.45f).toInt()
+        val listScroll = object : ScrollView(this) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                super.onMeasure(
+                    widthMeasureSpec,
+                    View.MeasureSpec.makeMeasureSpec(maxListHeight, View.MeasureSpec.AT_MOST)
+                )
             }
-            AlertDialog.Builder(this@NowPlayingActivity)
-                .setTitle("Add to playlist")
-                .setItems(playlists.map { it.title }.toTypedArray()) { _, index ->
-                    val playlist = playlists.getOrNull(index) ?: return@setItems
-                    lifecycleScope.launch(Dispatchers.IO) {
-                        libraryDb.addSongToLocalPlaylist(playlist.browseId, song)
-                        withContext(Dispatchers.Main) {
-                            Toast.makeText(this@NowPlayingActivity, "Added to ${playlist.title}", Toast.LENGTH_SHORT).show()
-                        }
+        }.apply {
+            isVerticalScrollBarEnabled = false
+            addView(
+                list,
+                ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            )
+        }
+        val status = TextView(this).apply {
+            textSize = 13.5f
+            setTextColor(ContextCompat.getColor(this@NowPlayingActivity, R.color.text_secondary))
+            setPadding(0, dp(14), 0, dp(6))
+            text = "Loading playlists…"
+        }
+
+        fun add(option: PlaylistOption) {
+            if (isAddingToPlaylist) return
+            if (!option.local && song.videoId.isBlank()) {
+                Toast.makeText(
+                    this@NowPlayingActivity,
+                    "This track has no YouTube video id, so it can't sync to a playlist",
+                    Toast.LENGTH_LONG
+                ).show()
+                return
+            }
+            isAddingToPlaylist = true
+            status.visibility = View.VISIBLE
+            status.text = "Adding to ${option.card.title}…"
+            lifecycleScope.launch {
+                val outcome = withContext(Dispatchers.IO) {
+                    if (option.local) {
+                        runCatching { libraryDb.addSongToLocalPlaylist(option.card.browseId, song) }
+                    } else {
+                        SonicPulseEngine.addToRemotePlaylist(option.card.browseId, song.videoId)
                     }
                 }
-                .show()
+                isAddingToPlaylist = false
+                val message = outcome.fold(
+                    {
+                        if (option.local) "Added to ${option.card.title}"
+                        else "Added to ${option.card.title} · synced to YouTube Music"
+                    },
+                    { "Could not add: ${it.localizedMessage ?: "unknown error"}" }
+                )
+                Toast.makeText(this@NowPlayingActivity, message, Toast.LENGTH_SHORT).show()
+                status.text = if (outcome.isSuccess) message else "Adding failed — try another playlist"
+                if (outcome.isSuccess) {
+                    delay(420L)
+                    sheet.dismiss()
+                }
+            }
+        }
+
+        content.addView(
+            playlistActionRow(
+                icon = R.drawable.ic_add,
+                title = "New playlist",
+                subtitle = if (AccountPrefs.isLoggedIn()) {
+                    "Create it on your YouTube Music account"
+                } else {
+                    "Saved on this device (sign in to sync)"
+                }
+            ) {
+                createPlaylistAndAdd(song) { created -> add(created) }
+            }
+        )
+        content.addView(
+            listScroll,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+        content.addView(status)
+        sheet.setContentView(content)
+        sheet.show()
+
+        lifecycleScope.launch {
+            val options = withContext(Dispatchers.IO) { loadPlaylistOptions() }
+            if (options.isEmpty()) {
+                status.text = "No playlists yet — create one above"
+            } else {
+                status.visibility = View.GONE
+                options.take(20).forEach { option ->
+                    list.addView(
+                        playlistActionRow(
+                            icon = if (option.local) R.drawable.ic_library else R.drawable.ic_queue,
+                            thumbnailUrl = option.card.thumbnailUrl,
+                            title = option.card.title,
+                            subtitle = if (option.local) {
+                                "${option.songCount} songs • On this device"
+                            } else {
+                                "YouTube Music"
+                            }
+                        ) { add(option) }
+                    )
+                }
+            }
         }
     }
+
+    private suspend fun loadPlaylistOptions(): List<PlaylistOption> = withContext(Dispatchers.IO) {
+        val local = runCatching { libraryDb.getLocalPlaylists() }.getOrDefault(emptyList())
+            .map { card ->
+                PlaylistOption(
+                    card = card,
+                    local = true,
+                    songCount = card.subtitle.substringBefore(" songs").trim().toIntOrNull() ?: 0
+                )
+            }
+        val remote = if (AccountPrefs.isLoggedIn()) {
+            runCatching { SonicPulseEngine.getUserPlaylists() }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        val remoteOptions = remote
+            .filter { SonicPulseEngine.isEditablePlaylist(it.browseId) }
+            .filterNot { remoteCard -> local.any { it.card.browseId == remoteCard.browseId } }
+            .map { PlaylistOption(it, local = false, songCount = 0) }
+        local + remoteOptions
+    }
+
+    private fun playlistSheetShell(title: String, subtitle: String): LinearLayout {
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(10), dp(22), dp(20))
+            background = GradientDrawable().apply {
+                val radius = dp(28).toFloat()
+                cornerRadii = floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f)
+                setColor(ContextCompat.getColor(this@NowPlayingActivity, R.color.surface_dark))
+            }
+        }
+        val handle = View(this).apply {
+            background = GradientDrawable().apply {
+                cornerRadius = dp(3).toFloat()
+                setColor(ContextCompat.getColor(this@NowPlayingActivity, R.color.text_muted))
+            }
+        }
+        content.addView(handle, LinearLayout.LayoutParams(dp(36), dp(4)).apply {
+            gravity = Gravity.CENTER
+            bottomMargin = dp(16)
+        })
+        content.addView(TextView(this).apply {
+            text = title
+            textSize = 20f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(ContextCompat.getColor(this@NowPlayingActivity, R.color.text_primary))
+            setPadding(0, 0, 0, dp(2))
+        })
+        content.addView(TextView(this).apply {
+            text = subtitle
+            textSize = 13f
+            setTextColor(ContextCompat.getColor(this@NowPlayingActivity, R.color.text_muted))
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(0, 0, 0, dp(12))
+        })
+        return content
+    }
+
+    private fun playlistActionRow(
+        icon: Int,
+        title: String,
+        subtitle: String,
+        thumbnailUrl: String? = null,
+        onClick: () -> Unit
+    ): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            isFocusable = true
+            background = android.util.TypedValue().let { value ->
+                theme.resolveAttribute(android.R.attr.selectableItemBackground, value, true)
+                getDrawable(value.resourceId)
+            }
+            setPadding(dp(6), dp(11), dp(6), dp(11))
+            setOnClickListener { onClick() }
+        }
+        val art = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            setImageResource(icon)
+            ImageViewCompat.setImageTintList(
+                this,
+                ColorStateList.valueOf(ContextCompat.getColor(this@NowPlayingActivity, R.color.text_secondary))
+            )
+            background = GradientDrawable().apply {
+                cornerRadius = dp(9).toFloat()
+                setColor(ContextCompat.getColor(this@NowPlayingActivity, R.color.surface_elevated))
+            }
+            setPadding(dp(9), dp(9), dp(9), dp(9))
+        }
+        if (!thumbnailUrl.isNullOrBlank()) {
+            art.setPadding(0, 0, 0, 0)
+            art.background = GradientDrawable().apply {
+                cornerRadius = dp(9).toFloat()
+                setColor(ContextCompat.getColor(this@NowPlayingActivity, R.color.surface_dark))
+            }
+            ImageViewCompat.setImageTintList(art, null)
+            art.load(thumbnailUrl) {
+                size(96, 96)
+                crossfade(false)
+                transformations(RoundedCornersTransformation(12f))
+                placeholder(icon)
+                error(icon)
+            }
+        }
+        row.addView(art, LinearLayout.LayoutParams(dp(40), dp(40)))
+        row.addView(
+            LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(TextView(this@NowPlayingActivity).apply {
+                    text = title
+                    textSize = 15f
+                    setTextColor(ContextCompat.getColor(this@NowPlayingActivity, R.color.text_primary))
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                })
+                addView(TextView(this@NowPlayingActivity).apply {
+                    text = subtitle
+                    textSize = 12f
+                    setTextColor(ContextCompat.getColor(this@NowPlayingActivity, R.color.text_muted))
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                })
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(14)
+            }
+        )
+        return row
+    }
+
+    /** Creates a playlist on the YouTube Music account when signed in, otherwise locally. */
+    private fun createPlaylistAndAdd(song: SongItem, onCreated: (PlaylistOption) -> Unit) {
+        val input = EditText(this).apply {
+            hint = "Playlist name"
+            maxLines = 1
+            setTextColor(ContextCompat.getColor(this@NowPlayingActivity, R.color.text_primary))
+            setHintTextColor(ContextCompat.getColor(this@NowPlayingActivity, R.color.text_muted))
+            setPadding(dp(24), dp(16), dp(24), dp(8))
+        }
+        AlertDialog.Builder(this)
+            .setTitle(
+                if (AccountPrefs.isLoggedIn()) "New YouTube Music playlist" else "New playlist"
+            )
+            .setView(input)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Create") { _, _ ->
+                val title = input.text.toString().trim()
+                if (title.isEmpty()) return@setPositiveButton
+                lifecycleScope.launch {
+                    val created = withContext(Dispatchers.IO) {
+                        val remoteId = if (AccountPrefs.isLoggedIn()) {
+                            runCatching { SonicPulseEngine.createRemotePlaylist(title) }
+                                .getOrNull()?.getOrNull()
+                        } else {
+                            null
+                        }
+                        if (remoteId != null) {
+                            BrowseCardItem(
+                                browseId = "VL$remoteId",
+                                title = title,
+                                subtitle = "YouTube Music Playlist",
+                                thumbnailUrl = null
+                            )
+                        } else {
+                            libraryDb.createLocalPlaylist(title)
+                        }
+                    }
+                    val onAccount = !created.browseId.startsWith("LOCAL_PL_")
+                    Toast.makeText(
+                        this@NowPlayingActivity,
+                        if (onAccount) "Created \"$title\" on YouTube Music" else "Created \"$title\"",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    onCreated(
+                        PlaylistOption(
+                            card = created,
+                            local = !onAccount,
+                            songCount = 0
+                        )
+                    )
+                }
+            }
+            .show()
+    }
+
 
     private fun showSongDetails() {
         val song = currentSong() ?: return

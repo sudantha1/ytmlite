@@ -74,7 +74,6 @@ import com.sonicpulse.music.data.SongItem
 import com.sonicpulse.music.data.SonicPulseEngine
 import com.sonicpulse.music.player.DirectAudioCache
 import com.sonicpulse.music.player.PlaybackService
-import com.sonicpulse.music.player.PlaybackStateStore
 import com.sonicpulse.music.ui.ChipAdapter
 import com.sonicpulse.music.ui.HomeFeedAdapter
 import com.sonicpulse.music.ui.LibraryAdapter
@@ -91,7 +90,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -165,8 +163,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var fabNewPlaylist: LinearLayout
 
     // Floating Frosted Glass Pill Mini-Player
-    private lateinit var miniPlayer: FrameLayout
-    private lateinit var pbMiniProgress: ProgressBar
+    private lateinit var miniPlayer: LinearLayout
     private lateinit var ivMiniThumb: ImageView
     private lateinit var tvMiniTitle: TextView
     private lateinit var tvMiniArtist: TextView
@@ -225,7 +222,6 @@ class MainActivity : AppCompatActivity() {
     private var remoteLibrarySynced = false
 
     private var lastPlaybackError: String? = null
-    private var miniProgressJob: Job? = null
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -249,8 +245,6 @@ class MainActivity : AppCompatActivity() {
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             btnMiniPlayPause.setImageResource(if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play)
-            updateMiniProgress()
-            if (isPlaying) startMiniProgressLoop()
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -258,15 +252,12 @@ class MainActivity : AppCompatActivity() {
             if (playbackState == Player.STATE_READY) {
                 lastPlaybackError = null
                 syncMiniPlayerMetadata()
-                startMiniProgressLoop()
             }
-            updateMiniProgress()
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             lastPlaybackError = null
             syncMiniPlayerMetadata()
-            updateMiniProgress()
             if (currentTab == MainTab.LIBRARY) {
                 lifecycleScope.launch {
                     delay(300L)
@@ -277,12 +268,6 @@ class MainActivity : AppCompatActivity() {
 
         override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
             syncMiniPlayerMetadata()
-        }
-
-        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-            // A queue rebuilt after force-stop sits paused at the restored cursor: keep the pill
-            // progress bar pointing at that spot instead of snapping back to 0.
-            if (!playWhenReady) updateMiniProgress()
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -364,7 +349,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
-        miniProgressJob?.cancel()
         mediaController?.removeListener(playerListener)
         mediaController = null
         controllerFuture?.let { MediaController.releaseFuture(it) }
@@ -415,7 +399,6 @@ class MainActivity : AppCompatActivity() {
         fabNewPlaylist = findViewById(R.id.fabNewPlaylist)
 
         miniPlayer = findViewById(R.id.miniPlayer)
-        pbMiniProgress = findViewById(R.id.pbMiniProgress)
         ivMiniThumb = findViewById(R.id.ivMiniThumb)
         tvMiniTitle = findViewById(R.id.tvMiniTitle)
         tvMiniArtist = findViewById(R.id.tvMiniArtist)
@@ -1782,44 +1765,6 @@ class MainActivity : AppCompatActivity() {
         syncMiniPlayerMetadata()
         btnMiniPlayPause.setImageResource(if (controller.isPlaying) R.drawable.ic_pause else R.drawable.ic_play)
         progressBar.visibility = if (controller.playbackState == Player.STATE_BUFFERING) View.VISIBLE else View.GONE
-        updateMiniProgress()
-        if (controller.isPlaying) startMiniProgressLoop()
-    }
-
-    /**
-     * Paints the thin resume bar inside the mini-player pill. Runs a 1 s loop only while audio is
-     * actually playing, so an idle (restored/paused) queue costs a single pass.
-     */
-    private fun startMiniProgressLoop() {
-        if (miniProgressJob?.isActive == true) return
-        miniProgressJob = lifecycleScope.launch {
-            while (isActive) {
-                updateMiniProgress()
-                if (mediaController?.isPlaying != true) break
-                delay(1_000L)
-            }
-        }
-    }
-
-    private fun updateMiniProgress() {
-        val controller = mediaController ?: return
-        if (controller.currentMediaItem == null) {
-            pbMiniProgress.progress = 0
-            return
-        }
-        val metaDurationSec = controller.mediaMetadata.extras?.getLong("durationSec", 0L) ?: 0L
-        val durationMs = if (controller.duration > 0L) controller.duration else metaDurationSec * 1000L
-        if (durationMs <= 0L) {
-            pbMiniProgress.progress = 0
-            return
-        }
-        var positionMs = controller.currentPosition.coerceAtLeast(0L)
-        // A queue restored after force-stop is intentionally left unprepared, so the session can
-        // report 0 ms even though the track stopped minutes in — fall back to the persisted cursor.
-        if (positionMs <= 0L && !controller.isPlaying) {
-            positionMs = PlaybackStateStore.current?.positionMs?.coerceAtLeast(0L) ?: 0L
-        }
-        pbMiniProgress.progress = ((positionMs * 1000L) / durationMs).toInt().coerceIn(0, 1000)
     }
 
     private fun syncMiniPlayerMetadata() {
