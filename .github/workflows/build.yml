@@ -7,8 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
-  pull-requests: write
+  contents: write
 
 jobs:
   build:
@@ -48,16 +47,14 @@ jobs:
       - name: Relay build errors
         if: failure()
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          {
-            echo "### Compile errors (auto-relayed)"
-            echo '```'
-            grep -E "^e: |^> Task .*FAILED|error:|FAILURE: " /tmp/sonicpulse-build.log | head -n 120
-            echo '```'
-          } > /tmp/errors.md
-          body=$(cat /tmp/errors.md)
-          gh api -X POST "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/comments" -f body="$body" || echo "relay failed"
+          rm -rf /tmp/relay && mkdir -p /tmp/relay && cd /tmp/relay
+          git init -q
+          git config user.email "ci@local" && git config user.name "ci"
+          grep -E "^e: |^> Task .*FAILED|error:|FAILURE: |What went wrong" -A 2 /tmp/sonicpulse-build.log | head -n 400 > errors.txt || cp /tmp/sonicpulse-build.log errors.txt
+          git add -A && git commit -qm "build log"
+          git push -f "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/ci-build-log
 
       - name: Name APK
         run: cp app/build/outputs/apk/release/app-release.apk "SonicPulse-v1.0.${{ github.run_number }}.apk"
