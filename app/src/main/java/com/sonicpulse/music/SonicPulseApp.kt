@@ -13,6 +13,7 @@ import com.sonicpulse.music.data.AccountPrefs
 import com.sonicpulse.music.data.NetworkClient
 import com.sonicpulse.music.data.SonicPulseEngine
 import com.sonicpulse.music.player.DirectAudioCache
+import com.sonicpulse.music.player.PlaybackStateStore
 import okhttp3.OkHttp
 import java.io.File
 
@@ -54,6 +55,17 @@ class SonicPulseApp : Application(), ImageLoaderFactory {
         AccountPrefs.init(applicationContext)
         DirectAudioCache.init(applicationContext)
         SonicPulseEngine.init(applicationContext)
+
+        // Warm the resume snapshot (so the mini-player can show the exact stop position the
+        // moment the UI binds) and re-apply the cache budget if it changed while the process was
+        // dead. Both are disk work, so keep them off the main thread.
+        Thread {
+            runCatching { PlaybackStateStore.load(applicationContext) }
+            runCatching { DirectAudioCache.applyMaxSize() }
+        }.apply {
+            isDaemon = true
+            name = "sonicpulse-restore"
+        }.start()
     }
 
     /**

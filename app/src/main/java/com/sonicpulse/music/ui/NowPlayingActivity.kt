@@ -46,10 +46,12 @@ import coil.transform.RoundedCornersTransformation
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.common.util.concurrent.ListenableFuture
 import com.sonicpulse.music.R
+import com.sonicpulse.music.data.AccountPrefs
 import com.sonicpulse.music.data.LibraryDatabase
 import com.sonicpulse.music.data.SongItem
 import com.sonicpulse.music.data.SonicPulseEngine
 import com.sonicpulse.music.player.PlaybackService
+import com.sonicpulse.music.player.PlaybackStateStore
 import com.sonicpulse.music.player.SleepTimerManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -676,7 +678,12 @@ class NowPlayingActivity : AppCompatActivity() {
         dialog.show()
         lifecycleScope.launch {
             val stream = withContext(Dispatchers.IO) {
-                runCatching { SonicPulseEngine.streamResolver.resolve(song.videoId) }.getOrNull()
+                runCatching {
+                    SonicPulseEngine.streamResolver.resolve(
+                        videoId = song.videoId,
+                        audioQuality = AccountPrefs.audioQuality
+                    )
+                }.getOrNull()
             }
             if (stream != null && dialog.isShowing) {
                 details += listOf(
@@ -1002,8 +1009,15 @@ class NowPlayingActivity : AppCompatActivity() {
 
     private fun updateProgress() {
         val c = mediaController ?: return
-        val duration = c.duration
-        val pos = c.currentPosition.coerceAtLeast(0L)
+        val metaDurationSec = c.mediaMetadata.extras?.getLong("durationSec", 0L) ?: 0L
+        // A queue restored after a force-stop is deliberately left unprepared, so the session
+        // reports no duration yet. The persisted media metadata + cursor still describe the track
+        // exactly — without this the seek bar would snap to 0:00 on a song stopped minutes in.
+        val duration = if (c.duration > 0L) c.duration else metaDurationSec * 1000L
+        var pos = c.currentPosition.coerceAtLeast(0L)
+        if (pos <= 0L && !c.isPlaying) {
+            pos = PlaybackStateStore.current?.positionMs?.coerceAtLeast(0L) ?: 0L
+        }
         if (duration > 0L) {
             seekBar.isEnabled = true
             seekBar.max = duration.toInt()

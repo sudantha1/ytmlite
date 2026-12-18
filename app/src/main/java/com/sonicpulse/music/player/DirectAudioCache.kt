@@ -1,17 +1,23 @@
 package com.sonicpulse.music.player
 
 import android.content.Context
+import com.metrolist.innertubex.extraction.AudioQuality
+import com.sonicpulse.music.data.AccountPrefs
 import java.io.File
 import java.io.RandomAccessFile
 
 /**
- * Lightweight 150 MB LRU disk cache for completed audio tracks.
+ * LRU disk cache for completed audio tracks. The budget is user-tunable from the Settings
+ * screen (0 MB = cache disabled) instead of being hard-coded, and entries are namespaced by
+ * [AudioQuality] so switching quality never replays a file recorded at a different bitrate.
+ *
  * Avoids Media3 CacheDataSource fragmenting/reopening SabrInputStream and HttpRangeInputStream.
  */
 object DirectAudioCache {
 
-    private const val MAX_CACHE_BYTES = 150L * 1024L * 1024L // 150 MB
     private const val DIR_NAME = "audio_cache_v2"
+    private const val SUFFIX = ".audio"
+    private const val MIN_TRACK_BYTES = 8_192L
 
     private val lock = Any()
 
@@ -30,35 +36,95 @@ object DirectAudioCache {
         }
     }
 
-    private fun fileFor(videoId: String): File? {
-        val dir = cacheDir ?: return null
+    /** Effective budget in bytes. `0` means "never store finished tracks". */
+    val maxBytes: Long
+        get() = runCatching { AccountPrefs.audioCacheMaxBytes.coerceAtLeast(0L) }
+            .getOrDefault(AccountPrefs.DEFAULT_CACHE_MAX_BYTES)
+
+    val isEnabled: Boolean get() = maxBytes > 0L
+
+    /** Quality applied to writes/reads right now (AUTO keeps the legacy file name). */
+    val currentQuality: AudioQuality
+        get() = runCatching { AccountPrefs.audioQuality }.getOrDefault(AudioQuality.AUTO)
+
+    private fun fileNameFor(videoId: String, quality: AudioQuality): String {
         val safe = videoId.replace(Regex("[^A-Za-z0-9_-]"), "_")
-        return File(dir, "$safe.audio")
+        return if (quality == AudioQuality.AUTO) "$safe$SUFFIX"
+        else "$safe@${quality.name.lowercase()}$SUFFIX"
     }
 
+    /** Video id encoded in a cache file name, stripping any `@quality` namespace. */
+    private fun videoIdOf(fileName: String): String =
+        fileName.removeSuffix(SUFFIX).substringBefore('@')
+
+    private fun fileFor(videoId: String, quality: AudioQuality): File? {
+        val dir = cacheDir ?: return null
+        return File(dir, fileNameFor(videoId, quality))
+    }
+
+    private fun fileFor(videoId: String): File? = fileFor(videoId, currentQuality)
+
+    private fun audioFiles(): List<File> =
+        cacheDir?.listFiles()?.filter { it.isFile && it.name.endsWith(SUFFIX) }.orEmpty()
+
     fun getCompleteFile(videoId: String): File? {
-        val file = fileFor(videoId) ?: return null
-        if (file.isFile && file.length() > 8_192L) {
+        if (!isEnabled) return null
+        return getCompleteFile(videoId, currentQuality)
+    }
+
+    fun getCompleteFile(videoId: String, quality: AudioQuality): File? {
+        if (!isEnabled) return null
+        val file = fileFor(videoId, quality) ?: return null
+        if (file.isFile && file.length() > MIN_TRACK_BYTES) {
             file.setLastModified(System.currentTimeMillis())
             return file
         }
         return null
     }
 
+    /** Distinct cached tracks, newest first. Same track in two qualities counts once. */
     fun getCachedVideoIds(): Set<String> {
-        val dir = cacheDir ?: return emptySet()
-        return dir.listFiles()
-            ?.asSequence()
-            ?.filter { it.isFile && it.name.endsWith(".audio") && it.length() > 8_192L }
-            ?.sortedByDescending { it.lastModified() }
-            ?.map { it.name.removeSuffix(".audio") }
-            ?.toCollection(LinkedHashSet())
-            ?: emptySet()
+        return audioFiles()
+            .asSequence()
+            .filter { it.length() > MIN_TRACK_BYTES }
+            .sortedByDescending { it.lastModified() }
+            .map { videoIdOf(it.name) }
+            .distinct()
+            .toCollection(LinkedHashSet())
     }
 
-    fun commitCompleteFile(videoId: String, sourceFile: File): Boolean {
-        val dest = fileFor(videoId) ?: return false
-        if (!sourceFile.isFile || sourceFile.length() <= 8_192L) return false
+    /** Total bytes currently held by finished tracks (what the Settings usage bar shows). */
+    fun usageBytes(): Long = audioFiles().sumOf { it.length() }
+
+    fun cachedTrackCount(): Int = getCachedVideoIds().size
+
+    /** Deletes every cached variant and returns how many bytes were reclaimed. */
+    fun clearAll(): Long {
+        synchronized(lock) {
+            val files = audioFiles()
+            var reclaimed = 0L
+            files.forEach { file ->
+                reclaimed += file.length()
+                file.delete()
+            }
+            // Leftover in-flight temp files from interrupted downloads.
+            cacheDir?.listFiles()?.forEach { tmp ->
+                if (tmp.name.endsWith(".tmp")) {
+                    reclaimed += tmp.length()
+                    tmp.delete()
+                }
+            }
+            return reclaimed
+        }
+    }
+
+    fun commitCompleteFile(videoId: String, sourceFile: File): Boolean =
+        commitCompleteFile(videoId, currentQuality, sourceFile)
+
+    fun commitCompleteFile(videoId: String, quality: AudioQuality, sourceFile: File): Boolean {
+        if (!isEnabled) return false
+        val dest = fileFor(videoId, quality) ?: return false
+        if (!sourceFile.isFile || sourceFile.length() <= MIN_TRACK_BYTES) return false
         synchronized(lock) {
             val tmp = File(dest.parentFile, "${dest.name}.tmp")
             return try {
@@ -79,13 +145,14 @@ object DirectAudioCache {
         }
     }
 
-    fun commitCompleteBytes(videoId: String, writeBlock: (File) -> Boolean): Boolean {
-        val dest = fileFor(videoId) ?: return false
+    fun commitCompleteBytes(videoId: String, quality: AudioQuality, writeBlock: (File) -> Boolean): Boolean {
+        if (!isEnabled) return false
+        val dest = fileFor(videoId, quality) ?: return false
         synchronized(lock) {
             val tmp = File(dest.parentFile, "${dest.name}.tmp")
             return try {
                 val written = writeBlock(tmp)
-                if (!written || tmp.length() <= 8_192L) {
+                if (!written || tmp.length() <= MIN_TRACK_BYTES) {
                     tmp.delete()
                     return false
                 }
@@ -103,18 +170,31 @@ object DirectAudioCache {
 
     fun evict(videoId: String) {
         synchronized(lock) {
-            fileFor(videoId)?.delete()
+            val prefix = videoId.replace(Regex("[^A-Za-z0-9_-]"), "_")
+            audioFiles().forEach { file ->
+                if (videoIdOf(file.name) == prefix) file.delete()
+            }
         }
+    }
+
+    /** Re-trim immediately after the user moves the cache-limit slider. */
+    fun applyMaxSize() {
+        synchronized(lock) { evictIfNeededLocked() }
     }
 
     private fun evictIfNeededLocked() {
         val dir = cacheDir ?: return
-        val files = dir.listFiles()?.filter { it.isFile && it.name.endsWith(".audio") } ?: return
+        val files = dir.listFiles()?.filter { it.isFile && it.name.endsWith(SUFFIX) } ?: return
+        val budget = maxBytes
         var total = files.sumOf { it.length() }
-        if (total <= MAX_CACHE_BYTES) return
         val sortedOldest = files.sortedBy { it.lastModified() }
+        if (budget <= 0L) {
+            sortedOldest.forEach { it.delete() }
+            return
+        }
+        if (total <= budget) return
         for (file in sortedOldest) {
-            if (total <= MAX_CACHE_BYTES) break
+            if (total <= budget) break
             val len = file.length()
             if (file.delete()) {
                 total -= len

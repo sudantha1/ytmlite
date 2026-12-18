@@ -8,11 +8,13 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
+import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
@@ -38,6 +40,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.widget.ImageViewCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -56,6 +59,7 @@ import coil.transform.RoundedCornersTransformation
 import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.common.util.concurrent.ListenableFuture
+import com.metrolist.innertubex.extraction.AudioQuality
 import com.sonicpulse.music.data.AccountPrefs
 import com.sonicpulse.music.data.AuthManager
 import com.sonicpulse.music.data.BrowseCardItem
@@ -70,6 +74,7 @@ import com.sonicpulse.music.data.SongItem
 import com.sonicpulse.music.data.SonicPulseEngine
 import com.sonicpulse.music.player.DirectAudioCache
 import com.sonicpulse.music.player.PlaybackService
+import com.sonicpulse.music.player.PlaybackStateStore
 import com.sonicpulse.music.ui.ChipAdapter
 import com.sonicpulse.music.ui.HomeFeedAdapter
 import com.sonicpulse.music.ui.LibraryAdapter
@@ -79,6 +84,7 @@ import com.sonicpulse.music.ui.NowPlayingActivity
 import com.sonicpulse.music.ui.SearchResultAdapter
 import com.sonicpulse.music.ui.SearchSuggestionAdapter
 import com.sonicpulse.music.ui.SearchSuggestionRow
+import com.sonicpulse.music.ui.SettingsActivity
 import com.sonicpulse.music.ui.SmartLibraryId
 import com.sonicpulse.music.ui.SongAdapter
 import kotlinx.coroutines.Dispatchers
@@ -119,6 +125,7 @@ class MainActivity : AppCompatActivity() {
 
     // Home views
     private lateinit var homeContainer: LinearLayout
+    private lateinit var btnHomeSettings: ImageButton
     private lateinit var btnHomeHistory: ImageButton
     private lateinit var btnHomeAccount: ImageView
     private lateinit var rvHomeChips: RecyclerView
@@ -157,7 +164,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var fabNewPlaylist: LinearLayout
 
     // Floating Frosted Glass Pill Mini-Player
-    private lateinit var miniPlayer: LinearLayout
+    private lateinit var miniPlayer: FrameLayout
+    private lateinit var pbMiniProgress: ProgressBar
     private lateinit var ivMiniThumb: ImageView
     private lateinit var tvMiniTitle: TextView
     private lateinit var tvMiniArtist: TextView
@@ -216,6 +224,7 @@ class MainActivity : AppCompatActivity() {
     private var remoteLibrarySynced = false
 
     private var lastPlaybackError: String? = null
+    private var miniProgressJob: Job? = null
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -239,6 +248,8 @@ class MainActivity : AppCompatActivity() {
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             btnMiniPlayPause.setImageResource(if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play)
+            updateMiniProgress()
+            if (isPlaying) startMiniProgressLoop()
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -246,12 +257,15 @@ class MainActivity : AppCompatActivity() {
             if (playbackState == Player.STATE_READY) {
                 lastPlaybackError = null
                 syncMiniPlayerMetadata()
+                startMiniProgressLoop()
             }
+            updateMiniProgress()
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             lastPlaybackError = null
             syncMiniPlayerMetadata()
+            updateMiniProgress()
             if (currentTab == MainTab.LIBRARY) {
                 lifecycleScope.launch {
                     delay(300L)
@@ -262,6 +276,12 @@ class MainActivity : AppCompatActivity() {
 
         override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
             syncMiniPlayerMetadata()
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            // A queue rebuilt after force-stop sits paused at the restored cursor: keep the pill
+            // progress bar pointing at that spot instead of snapping back to 0.
+            if (!playWhenReady) updateMiniProgress()
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -343,6 +363,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        miniProgressJob?.cancel()
         mediaController?.removeListener(playerListener)
         mediaController = null
         controllerFuture?.let { MediaController.releaseFuture(it) }
@@ -356,6 +377,7 @@ class MainActivity : AppCompatActivity() {
         bottomNav = findViewById(R.id.bottomNav)
 
         homeContainer = findViewById(R.id.homeContainer)
+        btnHomeSettings = findViewById(R.id.btnHomeSettings)
         btnHomeHistory = findViewById(R.id.btnHomeHistory)
         btnHomeAccount = findViewById(R.id.btnHomeAccount)
         rvHomeChips = findViewById(R.id.rvHomeChips)
@@ -392,6 +414,7 @@ class MainActivity : AppCompatActivity() {
         fabNewPlaylist = findViewById(R.id.fabNewPlaylist)
 
         miniPlayer = findViewById(R.id.miniPlayer)
+        pbMiniProgress = findViewById(R.id.pbMiniProgress)
         ivMiniThumb = findViewById(R.id.ivMiniThumb)
         tvMiniTitle = findViewById(R.id.tvMiniTitle)
         tvMiniArtist = findViewById(R.id.tvMiniArtist)
@@ -581,6 +604,8 @@ class MainActivity : AppCompatActivity() {
         swipeRefreshLibrary.setOnRefreshListener {
             loadLibraryTab(forceRemote = true)
         }
+
+        btnHomeSettings.setOnClickListener { openSettings() }
 
         btnHomeHistory.setOnClickListener {
             openSmartLibrarySheet(SmartLibraryId.HISTORY)
@@ -1541,53 +1566,131 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun showAccountDialog() {
-        val loggedIn = AccountPrefs.isLoggedIn()
-        val message = if (loggedIn) {
-            buildString {
-                append(AccountPrefs.accountName.ifBlank { "Google Account Connected" })
-                if (AccountPrefs.accountHandle.isNotBlank()) append("\n${AccountPrefs.accountHandle}")
-                if (AccountPrefs.accountEmail.isNotBlank()) append("\n${AccountPrefs.accountEmail}")
-                append("\n\nSynced: Likes, History, Search History & Playlists")
-                append("\nBotGuard PO Token: Automatic (isolated process)")
-            }
-        } else {
-            "Sign in with your Google Account to sync Likes, Listening History, Search History, Playlists, Artists & Albums with YouTube Music.\n\nSigned-out playback also works automatically with BotGuard PO Tokens."
-        }
+    private fun openSettings() {
+        startActivity(Intent(this, SettingsActivity::class.java))
+    }
 
-        val builder = AlertDialog.Builder(this)
-            .setTitle("YouTube Music Account")
-            .setMessage(message)
-            .setNegativeButton("Close", null)
+    private fun qualityLabel(quality: AudioQuality): String = when (quality) {
+        AudioQuality.AUTO -> "Auto"
+        AudioQuality.LOW -> "Data saver"
+        AudioQuality.HIGH -> "High"
+        AudioQuality.MP4 -> "MP4 / AAC"
+    }
+
+    /**
+     * Rich account sheet: identity card with avatar, what is actually syncing, the live cache and
+     * quality preferences (tap either row to jump into Settings), plus Sync / Sign out actions.
+     */
+    private fun showAccountDialog() {
+        val sheet = LayoutInflater.from(this).inflate(R.layout.dialog_account, null, false)
+        val dialog = AlertDialog.Builder(this).setView(sheet).create()
+        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+
+        val loggedIn = AccountPrefs.isLoggedIn()
+        val identityBlock = sheet.findViewById<LinearLayout>(R.id.accountIdentityBlock)
+        val guestBlock = sheet.findViewById<LinearLayout>(R.id.guestBlock)
+        val actionsLinked = sheet.findViewById<LinearLayout>(R.id.accountActions)
+        val actionsGuest = sheet.findViewById<LinearLayout>(R.id.guestActions)
+        val avatar = sheet.findViewById<ImageView>(R.id.ivAccountAvatar)
+        val badge = sheet.findViewById<TextView>(R.id.tvAccountBadge)
+        val syncValue = sheet.findViewById<TextView>(R.id.tvAccountSyncValue)
+        val footnote = sheet.findViewById<TextView>(R.id.tvAccountFootnote)
 
         if (loggedIn) {
-            builder.setPositiveButton("Sync Now") { _, _ ->
-                activeHomeChipIndex = -1
-                remoteLibrarySynced = false
-                loadHomeFeed(force = true)
-                syncGoogleAccountInBackground()
-                Toast.makeText(this, "Syncing YouTube Music account...", Toast.LENGTH_SHORT).show()
-            }
-            builder.setNeutralButton("Sign Out") { _, _ ->
-                lifecycleScope.launch {
-                    AuthManager.signOut()
-                    remoteSearchEntries = emptyList()
-                    cachedAlbums = emptyList()
-                    cachedArtists = emptyList()
-                    remoteLibrarySynced = false
-                    updateAccountAvatars()
-                    activeHomeChipIndex = -1
-                    loadHomeFeed(force = true)
-                    if (currentTab == MainTab.LIBRARY) loadLibraryTab(forceRemote = false)
-                    Toast.makeText(this@MainActivity, "Signed out", Toast.LENGTH_SHORT).show()
+            identityBlock.visibility = View.VISIBLE
+            guestBlock.visibility = View.GONE
+            actionsLinked.visibility = View.VISIBLE
+            actionsGuest.visibility = View.GONE
+
+            sheet.findViewById<TextView>(R.id.tvAccountName).text =
+                AccountPrefs.accountName.ifBlank { "Google Account Connected" }
+            val handle = sheet.findViewById<TextView>(R.id.tvAccountHandle)
+            handle.text = AccountPrefs.accountHandle
+            handle.visibility = if (AccountPrefs.accountHandle.isNotBlank()) View.VISIBLE else View.GONE
+            val email = sheet.findViewById<TextView>(R.id.tvAccountEmail)
+            email.text = AccountPrefs.accountEmail
+            email.visibility = if (AccountPrefs.accountEmail.isNotBlank()) View.VISIBLE else View.GONE
+            badge.text = "LINKED"
+            syncValue.text = "Likes · History · Playlists"
+
+            val avatarUrl = AccountPrefs.accountAvatarUrl
+            if (avatarUrl.isNotBlank()) {
+                avatar.setPadding(0, 0, 0, 0)
+                // Photo avatars must not inherit the placeholder's monochrome tint.
+                ImageViewCompat.setImageTintList(avatar, null)
+                avatar.load(avatarUrl) {
+                    size(140, 140)
+                    crossfade(false)
+                    transformations(CircleCropTransformation())
+                    placeholder(R.drawable.ic_account)
+                    error(R.drawable.ic_account)
                 }
             }
         } else {
-            builder.setPositiveButton("Google Sign-In") { _, _ ->
-                loginLauncher.launch(Intent(this, LoginActivity::class.java))
+            identityBlock.visibility = View.GONE
+            guestBlock.visibility = View.VISIBLE
+            actionsLinked.visibility = View.GONE
+            actionsGuest.visibility = View.VISIBLE
+            syncValue.text = "Local only — sign in to sync"
+        }
+
+        val cacheMb = AccountPrefs.audioCacheMaxBytes / (1024L * 1024L)
+        sheet.findViewById<TextView>(R.id.tvAccountCacheValue).text =
+            if (cacheMb <= 0L) "Off" else "${cacheMb} MB"
+        sheet.findViewById<TextView>(R.id.tvAccountQualityValue).text =
+            qualityLabel(AccountPrefs.audioQuality)
+        footnote.text = if (AccountPrefs.resumeLastTrack) {
+            "Cookies stay on this device · last track resumes after a force-stop"
+        } else {
+            "Cookies stay on this device · resume is turned off in Settings"
+        }
+
+        fun dismissSheet() = dialog.dismiss()
+
+        sheet.findViewById<ImageButton>(R.id.btnAccountClose).setOnClickListener { dismissSheet() }
+        sheet.findViewById<TextView>(R.id.btnAccountDismiss).setOnClickListener { dismissSheet() }
+        sheet.findViewById<TextView>(R.id.btnAccountGuestDismiss).setOnClickListener { dismissSheet() }
+        sheet.findViewById<TextView>(R.id.btnAccountSignIn).setOnClickListener {
+            dismissSheet()
+            loginLauncher.launch(Intent(this, LoginActivity::class.java))
+        }
+        sheet.findViewById<TextView>(R.id.btnAccountSync).setOnClickListener {
+            dismissSheet()
+            activeHomeChipIndex = -1
+            remoteLibrarySynced = false
+            loadHomeFeed(force = true)
+            syncGoogleAccountInBackground()
+            Toast.makeText(this, "Syncing YouTube Music account...", Toast.LENGTH_SHORT).show()
+        }
+        sheet.findViewById<TextView>(R.id.btnAccountSignOut).setOnClickListener {
+            dismissSheet()
+            lifecycleScope.launch {
+                AuthManager.signOut()
+                remoteSearchEntries = emptyList()
+                cachedAlbums = emptyList()
+                cachedArtists = emptyList()
+                remoteLibrarySynced = false
+                updateAccountAvatars()
+                activeHomeChipIndex = -1
+                loadHomeFeed(force = true)
+                if (currentTab == MainTab.LIBRARY) loadLibraryTab(forceRemote = false)
+                Toast.makeText(this@MainActivity, "Signed out", Toast.LENGTH_SHORT).show()
             }
         }
-        builder.show()
+        sheet.findViewById<View>(R.id.btnAccountCacheRow).setOnClickListener {
+            dismissSheet()
+            openSettings()
+        }
+        sheet.findViewById<View>(R.id.btnAccountQualityRow).setOnClickListener {
+            dismissSheet()
+            openSettings()
+        }
+
+        dialog.show()
+        val metrics = resources.displayMetrics
+        val maxWidth = (400 * metrics.density).toInt()
+        val desired = (metrics.widthPixels - 40 * metrics.density).toInt().coerceAtMost(maxWidth)
+        dialog.window?.setLayout(desired, ViewGroup.LayoutParams.WRAP_CONTENT)
     }
 
     // ---- PLAYBACK & BIDIRECTIONAL FAVORITE SYNC ----
@@ -1678,6 +1781,44 @@ class MainActivity : AppCompatActivity() {
         syncMiniPlayerMetadata()
         btnMiniPlayPause.setImageResource(if (controller.isPlaying) R.drawable.ic_pause else R.drawable.ic_play)
         progressBar.visibility = if (controller.playbackState == Player.STATE_BUFFERING) View.VISIBLE else View.GONE
+        updateMiniProgress()
+        if (controller.isPlaying) startMiniProgressLoop()
+    }
+
+    /**
+     * Paints the thin resume bar inside the mini-player pill. Runs a 1 s loop only while audio is
+     * actually playing, so an idle (restored/paused) queue costs a single pass.
+     */
+    private fun startMiniProgressLoop() {
+        if (miniProgressJob?.isActive == true) return
+        miniProgressJob = lifecycleScope.launch {
+            while (isActive) {
+                updateMiniProgress()
+                if (mediaController?.isPlaying != true) break
+                delay(1_000L)
+            }
+        }
+    }
+
+    private fun updateMiniProgress() {
+        val controller = mediaController ?: return
+        if (controller.currentMediaItem == null) {
+            pbMiniProgress.progress = 0
+            return
+        }
+        val metaDurationSec = controller.mediaMetadata.extras?.getLong("durationSec", 0L) ?: 0L
+        val durationMs = if (controller.duration > 0L) controller.duration else metaDurationSec * 1000L
+        if (durationMs <= 0L) {
+            pbMiniProgress.progress = 0
+            return
+        }
+        var positionMs = controller.currentPosition.coerceAtLeast(0L)
+        // A queue restored after force-stop is intentionally left unprepared, so the session can
+        // report 0 ms even though the track stopped minutes in — fall back to the persisted cursor.
+        if (positionMs <= 0L && !controller.isPlaying) {
+            positionMs = PlaybackStateStore.current?.positionMs?.coerceAtLeast(0L) ?: 0L
+        }
+        pbMiniProgress.progress = ((positionMs * 1000L) / durationMs).toInt().coerceIn(0, 1000)
     }
 
     private fun syncMiniPlayerMetadata() {

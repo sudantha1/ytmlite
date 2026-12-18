@@ -33,6 +33,7 @@ import androidx.media3.session.SessionResult
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import com.metrolist.innertubex.extraction.AudioQuality
 import com.metrolist.innertubex.sabr.findSabrProtocolException
 import com.sonicpulse.music.MainActivity
 import com.sonicpulse.music.data.AccountPrefs
@@ -47,6 +48,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
@@ -64,7 +66,32 @@ class PlaybackService : MediaSessionService() {
     private var offloadEnabled = false
     private var stallWatchdogJob: Job? = null
     private var watchtimeJob: Job? = null
+    private var persistenceJob: Job? = null
     private var reportedStartVideoId: String? = null
+
+    /** True only while the persisted queue is being replayed into a cold player. */
+    @Volatile private var restoringQueue = false
+
+    @Volatile
+    private var restoreGuardUntilMs = 0L
+    private var appliedAudioQuality = AudioQuality.AUTO
+
+    /**
+     * Player state callbacks are normally delivered synchronously, but a queued one can also land
+     * after `setMediaItems` returned. The short time window keeps the "this is not a new listen"
+     * guard correct for both deliveries so restoring never inflates history/play counts.
+     */
+    private fun beginRestoreGuard() {
+        restoringQueue = true
+        restoreGuardUntilMs = System.currentTimeMillis() + RESTORE_GUARD_MS
+    }
+
+    private fun endRestoreGuard() {
+        restoringQueue = false
+    }
+
+    private fun isRestoringQueue(): Boolean =
+        restoringQueue || System.currentTimeMillis() < restoreGuardUntilMs
     @Volatile private var radioContinuation: String? = null
     @Volatile private var isLoadingRadio = false
     @Volatile private var radioGeneration = 0L
@@ -157,12 +184,16 @@ class PlaybackService : MediaSessionService() {
                     SleepTimerManager.onCurrentSongEnded()
                 reportedStartVideoId = null
                 watchtimeJob?.cancel()
-                mediaItem?.let { recordHistory(it) }
                 refreshNotificationButtons()
                 syncWidget()
+                // Cold-start restore replays the previous queue. It is NOT a new listen, so it
+                // must not bump play_count / push YouTube Music history or pre-fetch streams.
+                if (isRestoringQueue()) return
+                mediaItem?.let { recordHistory(it) }
                 if (player.playWhenReady) {
                     armStallWatchdog()
                 }
+                persistPlaybackState(full = true)
                 if (!sleepTimerExpired) ensureInfiniteQueueIfNeeded(force = false)
                 // Resolve the next stream while this track is playing; tapping Next can then
                 // reuse the short-lived URL/headers and avoid an avoidable resolver round trip.
@@ -170,13 +201,19 @@ class PlaybackService : MediaSessionService() {
                 if (nextIndex in 0 until player.mediaItemCount) {
                     val nextVideoId = SongItem.extractVideoId(player.getMediaItemAt(nextIndex).mediaId)
                     serviceScope.launch {
-                        runCatching { SonicPulseEngine.streamResolver.resolve(nextVideoId) }
+                        runCatching {
+                            SonicPulseEngine.streamResolver.resolve(
+                                videoId = nextVideoId,
+                                audioQuality = AccountPrefs.audioQuality
+                            )
+                        }
                     }
                 }
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 syncWidget()
+                updatePersistenceTicker()
                 if (isPlaying) {
                     scheduleWatchtimeReporting()
                     armStallWatchdog()
@@ -185,6 +222,8 @@ class PlaybackService : MediaSessionService() {
                     if (!player.playWhenReady) {
                         stallWatchdogJob?.cancel()
                     }
+                    // Pause/stop is exactly where the user left off — bank it immediately.
+                    if (!isRestoringQueue()) persistPlaybackState(full = true)
                 }
             }
 
@@ -212,6 +251,7 @@ class PlaybackService : MediaSessionService() {
                             SonicPulseEngine.streamResolver.reportPlaybackSuccess(stream.profileId)
                             reportPlaybackStartIfNeeded(stream)
                         }
+                        if (!isRestoringQueue()) persistPlaybackState(full = false)
                         if (player.playWhenReady) {
                             armStallWatchdog()
                         }
@@ -227,6 +267,7 @@ class PlaybackService : MediaSessionService() {
                         stallWatchdogJob?.cancel()
                         watchtimeJob?.cancel()
                         if (playbackState == Player.STATE_ENDED && player.mediaItemCount > 0 && !endedBySleepTimer) {
+                            persistPlaybackState(full = true)
                             ensureInfiniteQueueIfNeeded(force = true, autoPlayWhenAppended = true)
                         }
                     }
@@ -259,6 +300,7 @@ class PlaybackService : MediaSessionService() {
                     .add(CMD_REFRESH_CONTROLS)
                     .add(CMD_LOAD_MORE_QUEUE)
                     .add(CMD_RESET_RADIO_STATE)
+                    .add(CMD_APPLY_SETTINGS)
                     .build()
                 return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                     .setAvailableSessionCommands(sessionCommands)
@@ -305,6 +347,8 @@ class PlaybackService : MediaSessionService() {
                     ACTION_LOAD_MORE_QUEUE -> {
                         ensureInfiniteQueueIfNeeded(force = true)
                     }
+
+                    ACTION_APPLY_SETTINGS -> applyUserSettings()
                 }
                 return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
             }
@@ -315,8 +359,11 @@ class PlaybackService : MediaSessionService() {
             .setCallback(sessionCallback)
             .build()
 
+        appliedAudioQuality = AccountPrefs.audioQuality
         refreshNotificationButtons()
         syncWidget()
+        restoreLastQueue()
+        updatePersistenceTicker()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -331,6 +378,8 @@ class PlaybackService : MediaSessionService() {
             }
             ACTION_WIDGET_NEXT -> if (player.hasNextMediaItem()) player.seekToNextMediaItem()
             ACTION_WIDGET_PREV -> if (player.hasPreviousMediaItem()) player.seekToPreviousMediaItem() else player.seekTo(0L)
+            // Settings screen changed the stream quality / cache budget.
+            ACTION_APPLY_SETTINGS -> applyUserSettings()
         }
         return super.onStartCommand(intent, flags, startId)
     }
@@ -687,9 +736,135 @@ class PlaybackService : MediaSessionService() {
             .build()
     }
 
+    // ---- COLD-START QUEUE RESTORE (survives force-stop) ----
+
+    /**
+     * Replays the last queue into a brand-new player: same tracks, same index, same millisecond.
+     * The player is deliberately left unprepared so this costs zero network until the user hits
+     * play — the mini-player and Now Playing screen can still show the exact resume point from
+     * the media metadata + [PlaybackStateStore].
+     */
+    private fun restoreLastQueue() {
+        if (!AccountPrefs.resumeLastTrack) return
+        serviceScope.launch {
+            val snapshot = withContext(Dispatchers.IO) { PlaybackStateStore.load(applicationContext) }
+                ?.takeIf { it.items.isNotEmpty() && it.ageMs < PlaybackStateStore.SNAPSHOT_TTL_MS }
+                ?: return@launch
+            withContext(Dispatchers.Main) {
+                if (player.mediaItemCount > 0) return@withContext
+                beginRestoreGuard()
+                try {
+                    val items = snapshot.items.map { it.toPersistedMediaItem() }
+                    val index = snapshot.index.coerceIn(items.indices)
+                    val position = PlaybackStateStore.resumePositionMs(snapshot)
+                    player.setMediaItems(items, index, position)
+                    player.repeatMode = snapshot.repeatMode
+                    player.shuffleModeEnabled = snapshot.shuffleEnabled
+                    player.playWhenReady = false
+                    Log.i(TAG, "Restored queue: ${items.size} items, index=$index, position=${position}ms")
+                } catch (error: Exception) {
+                    Log.w(TAG, "Queue restore skipped: ${error.localizedMessage}")
+                } finally {
+                    endRestoreGuard()
+                }
+                refreshNotificationButtons()
+                syncWidget()
+            }
+        }
+    }
+
+    /**
+     * Persist the live queue. `full` rebuilds the item list (queue/track changed); otherwise only
+     * the cursor moves, which keeps the 2.5 s ticker to a tiny allocation + throttled disk write.
+     */
+    private fun persistPlaybackState(full: Boolean) {
+        if (!AccountPrefs.resumeLastTrack) return
+        if (player.mediaItemCount == 0) return
+        val snapshot = if (full) {
+            PlaybackStateStore.capture(player)
+        } else {
+            PlaybackStateStore.updateProgress(player.currentMediaItemIndex, player.currentPosition)
+                ?: PlaybackStateStore.capture(player)
+        } ?: return
+        if (!full && !PlaybackStateStore.dueForDiskWrite()) return
+        val appContext = applicationContext
+        serviceScope.launch(Dispatchers.IO) { PlaybackStateStore.writeSnapshot(appContext, snapshot) }
+    }
+
+    /**
+     * Position ticker. Only alive while audio is actually advancing — an idle or paused player
+     * costs nothing (ExoPlayer state must still be read on the application thread).
+     */
+    private fun updatePersistenceTicker() {
+        val shouldRun = AccountPrefs.resumeLastTrack &&
+            runCatching { player.isPlaying }.getOrDefault(false)
+        if (!shouldRun) {
+            persistenceJob?.cancel()
+            persistenceJob = null
+            return
+        }
+        if (persistenceJob?.isActive == true) return
+        persistenceJob = serviceScope.launch {
+            while (isActive) {
+                delay(2_500L)
+                withContext(Dispatchers.Main) {
+                    if (player.isPlaying) persistPlaybackState(full = false)
+                }
+            }
+        }
+    }
+
+    // ---- USER SETTINGS (QUALITY / CACHE BUDGET) ----
+
+    /**
+     * Called when the Settings screen changes the stream quality or cache budget. A quality swap
+     * re-opens the current track at the same millisecond so the change is audible immediately,
+     * instead of only after the next song.
+     */
+    private fun applyUserSettings() {
+        val quality = runCatching { AccountPrefs.audioQuality }.getOrDefault(AudioQuality.AUTO)
+        val currentItem = runCatching { player.currentMediaItem }.getOrNull()
+        serviceScope.launch {
+            // LRU trim touches the filesystem, so never run it on the service's main thread.
+            withContext(Dispatchers.IO) { DirectAudioCache.applyMaxSize() }
+            if (quality == appliedAudioQuality) return@launch
+            appliedAudioQuality = quality
+            if (currentItem != null) {
+                val videoId = SongItem.extractVideoId(currentItem.mediaId)
+                withContext(Dispatchers.IO) { streamPool.evict(videoId) }
+                activeStreams.remove(videoId)
+            }
+            SonicPulseEngine.streamResolver.clearAll()
+            withContext(Dispatchers.Main) {
+                restartCurrentTrack(currentItem, AccountPrefs.audioQuality)
+                persistPlaybackState(full = true)
+            }
+        }
+    }
+
+    private fun restartCurrentTrack(item: MediaItem?, quality: AudioQuality) {
+        if (item == null || player.mediaItemCount == 0) return
+        val index = player.currentMediaItemIndex.coerceAtLeast(0)
+        val position = runCatching { player.currentPosition }.getOrDefault(0L).coerceAtLeast(0L)
+        val wasPrepared = runCatching { player.playbackState != Player.STATE_IDLE }.getOrDefault(false)
+        val wasPlaying = runCatching { player.isPlaying }.getOrDefault(false)
+        runCatching {
+            // Replacing the item forces ExoPlayer to build a fresh MediaSource, which re-enters
+            // SonicPulseDataSource.open() and resolves again with the newly selected quality.
+            player.replaceMediaItem(index, item)
+            player.seekTo(index, position)
+            if (wasPrepared) {
+                player.prepare()
+                if (wasPlaying) player.play()
+            }
+        }
+        Log.i(TAG, "Reopened current track for audioQuality=$quality at ${position}ms")
+    }
+
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        persistPlaybackState(full = true)
         val currentPlayer = mediaSession?.player
         if (currentPlayer == null || !currentPlayer.playWhenReady || currentPlayer.mediaItemCount == 0 ||
             currentPlayer.playbackState == Player.STATE_ENDED
@@ -699,6 +874,16 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        // Flush the exact stop position before the player disappears. Teardown path only, and the
+        // payload is a few KB, so a synchronous write is cheaper than racing a cancelled scope.
+        runCatching {
+            if (AccountPrefs.resumeLastTrack && player.mediaItemCount > 0) {
+                PlaybackStateStore.capture(player)?.let {
+                    PlaybackStateStore.writeSnapshot(applicationContext, it)
+                }
+            }
+        }
+        persistenceJob?.cancel()
         SleepTimerManager.bindPauseAction(null)
         stallWatchdogJob?.cancel()
         watchtimeJob?.cancel()
@@ -716,11 +901,14 @@ class PlaybackService : MediaSessionService() {
     companion object {
         private const val TAG = "PlaybackService"
         private const val MAX_CLIENT_RETRIES = 4
+        private const val RESTORE_GUARD_MS = 400L
         const val ACTION_TOGGLE_FAVORITE = "com.sonicpulse.music.ACTION_TOGGLE_FAVORITE"
         const val ACTION_TOGGLE_REPEAT = "com.sonicpulse.music.ACTION_TOGGLE_REPEAT"
         const val ACTION_REFRESH_CONTROLS = "com.sonicpulse.music.ACTION_REFRESH_CONTROLS"
         const val ACTION_LOAD_MORE_QUEUE = "com.sonicpulse.music.ACTION_LOAD_MORE_QUEUE"
         const val ACTION_RESET_RADIO_STATE = "com.sonicpulse.music.ACTION_RESET_RADIO_STATE"
+
+        const val ACTION_APPLY_SETTINGS = "com.sonicpulse.music.ACTION_APPLY_SETTINGS"
 
         const val ACTION_WIDGET_PLAY_PAUSE = "com.sonicpulse.music.WIDGET_PLAY_PAUSE"
         const val ACTION_WIDGET_NEXT = "com.sonicpulse.music.WIDGET_NEXT"
@@ -731,6 +919,7 @@ class PlaybackService : MediaSessionService() {
         val CMD_REFRESH_CONTROLS = SessionCommand(ACTION_REFRESH_CONTROLS, Bundle.EMPTY)
         val CMD_LOAD_MORE_QUEUE = SessionCommand(ACTION_LOAD_MORE_QUEUE, Bundle.EMPTY)
         val CMD_RESET_RADIO_STATE = SessionCommand(ACTION_RESET_RADIO_STATE, Bundle.EMPTY)
+        val CMD_APPLY_SETTINGS = SessionCommand(ACTION_APPLY_SETTINGS, Bundle.EMPTY)
     }
 }
 

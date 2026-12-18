@@ -50,6 +50,18 @@
                     android:textStyle="bold" />
 
                 <ImageButton
+                    android:id="@+id/btnHomeSettings"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:layout_marginEnd="8dp"
+                    android:background="@drawable/bg_glass_circle"
+                    android:contentDescription="Settings"
+                    android:padding="9dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_settings"
+                    app:tint="@color/text_primary" />
+
+                <ImageButton
                     android:id="@+id/btnHomeHistory"
                     android:layout_width="40dp"
                     android:layout_height="40dp"
@@ -483,7 +495,7 @@
     </FrameLayout>
 
     <!-- Floating Frosted Glass Pill Mini-Player -->
-    <LinearLayout
+    <FrameLayout
         android:id="@+id/miniPlayer"
         android:layout_width="match_parent"
         android:layout_height="66dp"
@@ -493,11 +505,16 @@
         android:clickable="true"
         android:elevation="8dp"
         android:focusable="true"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingStart="10dp"
-        android:paddingEnd="10dp"
         android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/miniPlayerRow"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp">
 
         <ImageView
             android:id="@+id/ivMiniThumb"
@@ -566,7 +583,22 @@
             android:scaleType="centerInside"
             android:src="@drawable/ic_next"
             app:tint="@color/text_primary" />
-    </LinearLayout>
+        </LinearLayout>
+
+        <!-- Resume position strip: shows exactly where a force-stopped track stopped -->
+        <ProgressBar
+            android:id="@+id/pbMiniProgress"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="4dp"
+            android:layout_gravity="bottom"
+            android:layout_marginStart="20dp"
+            android:layout_marginEnd="20dp"
+            android:layout_marginBottom="5dp"
+            android:max="1000"
+            android:progress="0"
+            android:progressDrawable="@drawable/progress_mini" />
+    </FrameLayout>
 
     <!-- Material 3 Dark Bottom Navigation Bar -->
     <com.google.android.material.bottomnavigation.BottomNavigationView

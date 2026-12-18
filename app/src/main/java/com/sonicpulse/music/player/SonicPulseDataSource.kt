@@ -96,9 +96,14 @@ class SonicPulseDataSource(
             return wrapped.open(dataSpec)
         }
 
-        // 2. Resolve stream (cached in StreamResolver if already resolved for this probe/seek)
+        // 2. Resolve stream (cached in StreamResolver if already resolved for this probe/seek).
+        // The quality snapshot is taken once per open() so a cache commit is filed under the
+        // quality that was actually played, even if the user changed the setting mid-download.
+        val requestedQuality = DirectAudioCache.currentQuality
         val resolved = try {
-            runBlocking { SonicPulseEngine.streamResolver.resolve(videoId) }
+            runBlocking {
+                SonicPulseEngine.streamResolver.resolve(videoId, audioQuality = requestedQuality)
+            }
         } catch (e: Exception) {
             throw IOException(e.message ?: "Failed to resolve audio stream", e)
         }
@@ -127,7 +132,7 @@ class SonicPulseDataSource(
                     },
                     tempDirectory = context.cacheDir,
                     onCompleteCacheFile = { copyFn ->
-                        DirectAudioCache.commitCompleteBytes(videoId, copyFn)
+                        DirectAudioCache.commitCompleteBytes(videoId, requestedQuality, copyFn)
                     }
                 )
             }
@@ -157,7 +162,11 @@ class SonicPulseDataSource(
                                 profileId = resolved.profileId,
                                 httpStatus = 403
                             )
-                            SonicPulseEngine.streamResolver.resolve(videoId, forceRefresh = true)
+                            SonicPulseEngine.streamResolver.resolve(
+                                videoId = videoId,
+                                forceRefresh = true,
+                                audioQuality = requestedQuality
+                            )
                         }.getOrNull()
                         if (fresh != null && !fresh.isSabr && !fresh.isHls) {
                             activeStreams[videoId] = fresh
@@ -168,7 +177,7 @@ class SonicPulseDataSource(
                     },
                     tempDirectory = context.cacheDir,
                     onCompleteCacheFile = { completedFile ->
-                        DirectAudioCache.commitCompleteFile(videoId, completedFile)
+                        DirectAudioCache.commitCompleteFile(videoId, requestedQuality, completedFile)
                     }
                 )
             }

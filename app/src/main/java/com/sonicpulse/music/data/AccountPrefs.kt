@@ -2,6 +2,7 @@ package com.sonicpulse.music.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.metrolist.innertubex.extraction.AudioQuality
 import com.metrolist.innertubex.utils.parseCookieString
 
 object AccountPrefs {
@@ -28,6 +29,14 @@ object AccountPrefs {
     private const val KEY_LIBRARY_GRID = "library_grid_view"
     private const val KEY_LIBRARY_SORT = "library_sort_mode"
     private const val KEY_LIBRARY_SORT_DESC = "library_sort_desc"
+
+    // User-tunable playback settings (Settings sheet)
+    private const val KEY_AUDIO_QUALITY = "stream_audio_quality"
+    private const val KEY_CACHE_MAX_BYTES = "audio_cache_max_bytes"
+    private const val KEY_RESUME_PLAYBACK = "resume_last_track"
+
+    /** Default offline cache budget: 150 MB (matches the historic hard-coded cap). */
+    const val DEFAULT_CACHE_MAX_BYTES = 150L * 1024L * 1024L
 
     private val SUPPORTED_AUTH_COOKIES = listOf("SAPISID", "__Secure-3PAPISID", "__Secure-1PAPISID")
 
@@ -126,6 +135,31 @@ object AccountPrefs {
     var librarySortDesc: Boolean
         get() = prefs?.getBoolean(KEY_LIBRARY_SORT_DESC, true) ?: true
         set(value) { prefs?.edit()?.putBoolean(KEY_LIBRARY_SORT_DESC, value)?.apply() }
+
+    /**
+     * Preferred audio format class used when resolving streams. Forwarded straight to
+     * innertubex's `selectBestAudioFormat`, so LOW keeps mobile data light and HIGH unlocks
+     * the best (premium) bitrate the account can reach.
+     */
+    var audioQuality: AudioQuality
+        get() {
+            val raw = prefs?.getString(KEY_AUDIO_QUALITY, AudioQuality.AUTO.name)
+                ?.takeIf { it.isNotBlank() } ?: AudioQuality.AUTO.name
+            return runCatching { AudioQuality.valueOf(raw) }.getOrDefault(AudioQuality.AUTO)
+        }
+        set(value) { prefs?.edit()?.putString(KEY_AUDIO_QUALITY, value.name)?.apply() }
+
+    /** LRU budget for finished offline tracks. `0` disables the audio cache entirely. */
+    var audioCacheMaxBytes: Long
+        get() = prefs?.getLong(KEY_CACHE_MAX_BYTES, DEFAULT_CACHE_MAX_BYTES) ?: DEFAULT_CACHE_MAX_BYTES
+        set(value) {
+            prefs?.edit()?.putLong(KEY_CACHE_MAX_BYTES, value.coerceAtLeast(0L))?.apply()
+        }
+
+    /** Rebuild the last queue (and its exact stop position) after the app was swiped away/killed. */
+    var resumeLastTrack: Boolean
+        get() = prefs?.getBoolean(KEY_RESUME_PLAYBACK, true) ?: true
+        set(value) { prefs?.edit()?.putBoolean(KEY_RESUME_PLAYBACK, value)?.apply() }
 
     fun isLoggedIn(): Boolean = hasSupportedYouTubeAuthCookie(cookie)
 

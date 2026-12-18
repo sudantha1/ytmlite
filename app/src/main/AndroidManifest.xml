@@ -40,6 +40,11 @@
             android:exported="false"
             android:launchMode="singleTop" />
 
+        <activity
+            android:name=".ui.SettingsActivity"
+            android:exported="false"
+            android:launchMode="singleTop" />
+
         <service
             android:name=".data.potoken.PoTokenService"
             android:exported="false"
