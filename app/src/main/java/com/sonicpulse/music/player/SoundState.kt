@@ -88,6 +88,9 @@ object SoundState {
         )
     )
 
+    const val TURN_MIN_SECONDS = 4f
+    const val TURN_MAX_SECONDS = 24f
+
     private const val PREF_NAME = "sound_effects"
 
     private var prefs: SharedPreferences? = null
@@ -145,7 +148,7 @@ object SoundState {
         private set
 
     @Volatile
-    var d8TurnSeconds = 10f
+    var d8TurnSeconds = 8f
         private set
 
     @Volatile
@@ -264,7 +267,9 @@ object SoundState {
     }
 
     fun setD8TurnSeconds(value: Float) {
-        d8TurnSeconds = value.coerceIn(2f, 30f); touch()
+        // Two seconds a lap is a shudder, not an orbit, and thirty is a standstill: this is the
+        // window a source can actually be heard travelling around a head in.
+        d8TurnSeconds = value.coerceIn(TURN_MIN_SECONDS, TURN_MAX_SECONDS); touch()
     }
 
     fun setD8RiseFall(value: Float) {
@@ -287,7 +292,7 @@ object SoundState {
         applyPreset("flat")
         setD8EarToEar(false)
         setD8Amount(100f)
-        setD8TurnSeconds(10f)
+        setD8TurnSeconds(8f)
         setD8RiseFall(30f)
         setD8Room(50f)
         setD8BassMiddle(true)
@@ -302,6 +307,12 @@ object SoundState {
      * time-stretch cancels out and only the resampling remains.
      */
     fun playbackParameters(): PlaybackParameters {
+        // The master switch means 'play this track as it is'. Everything the audio processor does is
+        // bypassed inside the processor, but speed and pitch are applied by the player itself, so the
+        // gate has to be here too: with it missing, a track loaded through 'Slowed + reverb' carried on
+        // at 0.88x after the switch was turned off, which is exactly the effect the listener asked to
+        // remove. The knob values are untouched, so switching back on restores them.
+        if (!enabled) return PlaybackParameters(1f, 1f)
         val rate = (vinyl * tempo).coerceIn(0.1f, 4f)
         val pitch = (vinyl * 2.0.pow((semitones / 12.0).toDouble())).toFloat().coerceIn(0.1f, 4f)
         return PlaybackParameters(rate, pitch)
@@ -343,7 +354,7 @@ object SoundState {
         d8On = p.getBoolean("d8", false)
         d8EarToEar = p.getBoolean("d8_ear", false)
         d8Amount = p.getFloat("d8_amount", 100f)
-        d8TurnSeconds = p.getFloat("d8_turn", 10f)
+        d8TurnSeconds = p.getFloat("d8_turn", 8f).coerceIn(TURN_MIN_SECONDS, TURN_MAX_SECONDS)
         d8RiseFall = p.getFloat("d8_rise", 30f)
         d8Room = p.getFloat("d8_room", 50f)
         d8BassMiddle = p.getBoolean("d8_bass", true)

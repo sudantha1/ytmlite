@@ -67,7 +67,9 @@ class SoundTabView(context: Context) : ScrollView(context) {
         val max: Float,
         val show: (Float) -> String,
         val write: (Float) -> Unit,
-        val read: () -> Float
+        val read: () -> Float,
+        /** When true, dragging right moves the value down (used by 'Speed of the turn'). */
+        val invert: Boolean = false
     )
 
     init {
@@ -115,8 +117,12 @@ class SoundTabView(context: Context) : ScrollView(context) {
             gravity = Gravity.CENTER
             letterSpacing = -0.02f
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.5f))
-        row.addView(textButton("Done", accent, 15f, bold = true) { onDone?.invoke() },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        // The three header cells are weighted, and a TextView left-aligns inside its cell by
+        // default: that is why 'Done' sat inboard of the edge instead of in the corner.
+        row.addView(textButton("Done", accent, 15f, bold = true) { onDone?.invoke() }.apply {
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(8), 0, dp(8))
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         return row
     }
 
@@ -316,10 +322,14 @@ class SoundTabView(context: Context) : ScrollView(context) {
             show = { "%d%%".format(it.roundToInt()) },
             write = { SoundState.setD8Amount(it) },
             read = { SoundState.d8Amount })
-        addRow(card, "d8_turn", "Speed of the turn", 2f, 30f,
+        addRow(card, "d8_turn", "Speed of the turn",
+            SoundState.TURN_MIN_SECONDS, SoundState.TURN_MAX_SECONDS,
             show = { "%d s a turn".format(it.roundToInt()) },
             write = { SoundState.setD8TurnSeconds(it) },
-            read = { SoundState.d8TurnSeconds })
+            read = { SoundState.d8TurnSeconds },
+            // The value is a period, so an ordinary slider would read backwards: right has to mean
+            // faster. The text still shows the seconds, which is what the number actually is.
+            invert = true)
         addRow(card, "d8_rise", "Rise and fall", 0f, 100f,
             show = { "%d%%".format(it.roundToInt()) },
             write = { SoundState.setD8RiseFall(it) },
@@ -340,6 +350,7 @@ class SoundTabView(context: Context) : ScrollView(context) {
         ))
         reverseSwitch = toggle { checked ->
             SoundState.setD8Reverse(checked)
+            headRing.reverse = checked
             notifyChanged()
         }
         card.addView(switchRow("Turn the other way", null, reverseSwitch))
@@ -435,7 +446,8 @@ class SoundTabView(context: Context) : ScrollView(context) {
         max: Float,
         show: (Float) -> String,
         write: (Float) -> Unit,
-        read: () -> Float
+        read: () -> Float,
+        invert: Boolean = false
     ) {
         val block = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -474,7 +486,8 @@ class SoundTabView(context: Context) : ScrollView(context) {
             setPadding(0, dp(10), 0, dp(4))
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                    val mapped = min + (max - min) * progress / SLIDER_STEPS
+                    val mapped = if (invert) max - (max - min) * progress / SLIDER_STEPS
+                    else min + (max - min) * progress / SLIDER_STEPS
                     value.text = show(mapped)
                     if (fromUser && !suppress) {
                         write(mapped)
@@ -488,7 +501,7 @@ class SoundTabView(context: Context) : ScrollView(context) {
             })
         }
         block.addView(bar, matchWrap())
-        rows[key] = Row(value, bar, min, max, show, write, read)
+        rows[key] = Row(value, bar, min, max, show, write, read, invert)
         parent.addView(block, matchWrap())
     }
 
@@ -507,8 +520,9 @@ class SoundTabView(context: Context) : ScrollView(context) {
         }
         rows.values.forEach { row ->
             val value = row.read()
-            row.bar.progress = (((value - row.min) / (row.max - row.min) * SLIDER_STEPS)
-                .roundToInt().coerceIn(0, SLIDER_STEPS))
+            val span = row.max - row.min
+            val travel = if (row.invert) (row.max - value) / span else (value - row.min) / span
+            row.bar.progress = (travel * SLIDER_STEPS).roundToInt().coerceIn(0, SLIDER_STEPS)
             row.value.text = row.show(value)
         }
         bassMiddleSwitch.isChecked = SoundState.d8BassMiddle
@@ -516,6 +530,7 @@ class SoundTabView(context: Context) : ScrollView(context) {
         headRing.spinning = on && SoundState.d8On
         headRing.earToEar = SoundState.d8EarToEar
         headRing.secondsPerTurn = SoundState.d8TurnSeconds
+        headRing.reverse = SoundState.d8Reverse
         paintSegment(segmentRound, !SoundState.d8EarToEar)
         paintSegment(segmentEar, SoundState.d8EarToEar)
         refreshChips()

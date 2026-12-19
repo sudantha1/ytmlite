@@ -196,9 +196,14 @@ class BandSliderView @JvmOverloads constructor(
 }
 
 /**
- * The 8D dials: a head seen from above with a source orbiting it. The dot position is derived from
- * the wall clock while [spinning] is true, so the animation stays smooth without a ValueAnimator and
- * costs nothing when 8D is off.
+ * The 8D dials: a head seen from above with a source orbiting it.
+ *
+ * The dot used to read its angle out of `System.currentTimeMillis() % period`, which meant it was
+ * never the audio's angle, always travelled the same way whatever `Turn the other way` said, and
+ * teleported back to the start line every period - so the orbit looked like it skipped, and looked
+ * faster or slower than the sound actually turning. It now accumulates elapsed time between frames
+ * from a monotonic clock, so it advances at exactly `secondsPerTurn` per lap, in the same direction
+ * as the audio, and never jumps.
  */
 class HeadRingView @JvmOverloads constructor(
     context: Context,
@@ -222,7 +227,8 @@ class HeadRingView @JvmOverloads constructor(
             }
         }
 
-    var secondsPerTurn: Float = 10f
+    var secondsPerTurn: Float = 8f
+    var reverse: Boolean = false
     var accent: Int = 0xFFFF5B54.toInt()
     var activeColor: Int = 0xFF8C8C8C.toInt()
 
@@ -241,6 +247,10 @@ class HeadRingView @JvmOverloads constructor(
     private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
     }
+
+    /** 0 … 1 around the ring, accumulated per frame; see the class comment. */
+    private var orbit = 0f
+    private var lastFrameMs = 0L
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
@@ -262,9 +272,16 @@ class HeadRingView @JvmOverloads constructor(
         canvas.drawCircle(cx + ear, cy, size * 0.028f, dotPaint)
 
         if (spinning) {
-            val period = (secondsPerTurn.coerceAtLeast(1f) * 1000f)
-            val elapsed = (System.currentTimeMillis() % period.toLong()).toFloat()
-            val phase = elapsed / period * 2f * PI_F
+            val now = android.os.SystemClock.uptimeMillis()
+            val previous = lastFrameMs
+            lastFrameMs = now
+            // A frame gap this long means the view was stopped (screen off, scrolled away): skip it
+            // rather than let the dot leap across the ring.
+            val delta = if (previous == 0L || now - previous > 400L) 0L else now - previous
+            val period = secondsPerTurn.coerceIn(1f, 60f) * 1000f
+            orbit += delta / period * (if (reverse) -1f else 1f)
+            if (orbit >= 1f) orbit -= 1f else if (orbit < 0f) orbit += 1f
+            val phase = orbit * 2f * PI_F
             // sin() is the ear-to-ear axis, matching the horizontal component of the audio LFO.
             val ox = sin(phase) * r
             val oy = if (earToEar) 0f else -cos(phase) * r * 0.35f
@@ -273,6 +290,8 @@ class HeadRingView @JvmOverloads constructor(
             dotPaint.color = accent
             canvas.drawCircle(cx + ox, cy + oy, size * 0.042f, dotPaint)
             postInvalidateOnAnimation()
+        } else {
+            lastFrameMs = 0L
         }
     }
 
