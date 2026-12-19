@@ -1371,7 +1371,7 @@ class NowPlayingActivity : AppCompatActivity() {
         fun queueLabel(): String {
             var totalMs = 0L
             queueItems.forEach { item ->
-                val fromMeta = item.mediaMetadata.durationMs
+                val fromMeta = item.mediaMetadata.durationMs ?: 0L
                 val fromExtras = item.mediaMetadata.extras?.getLong("durationSec", 0L) ?: 0L
                 totalMs += if (fromMeta > 0L) fromMeta else fromExtras * 1000L
             }
@@ -1428,10 +1428,9 @@ class NowPlayingActivity : AppCompatActivity() {
                 holder.tvTitle.text = item.mediaMetadata.title ?: ""
                 holder.tvTitle.setTextColor(if (isCurrent) ambientAccent else Color.WHITE)
                 holder.tvArtist.text = item.mediaMetadata.artist ?: ""
-                val duration = item.mediaMetadata.durationMs.let {
-                    if (it > 0L) it
-                    else (item.mediaMetadata.extras?.getLong("durationSec", 0L) ?: 0L) * 1000L
-                }
+                val metaMs = item.mediaMetadata.durationMs ?: 0L
+                val duration = if (metaMs > 0L) metaMs
+                else (item.mediaMetadata.extras?.getLong("durationSec", 0L) ?: 0L) * 1000L
                 holder.tvQueueDuration.text = if (duration > 0L) "  -  ${formatTime(duration)}" else ""
                 holder.btnRemove.contentDescription =
                     if (isCurrent) "Playing now" else "Options for this track"
@@ -1634,9 +1633,12 @@ class NowPlayingActivity : AppCompatActivity() {
         })
 
         dialog.setOnDismissListener { c.removeListener(queueTimelineListener) }
-        rv.scrollToPosition(
-            if (filterMode == 0) visible.indexOf(c.currentMediaItemIndex).coerceAtLeast(0) else 0
-        )
+        // Posted, because the adapter has just been attached and the RecyclerView has not measured its
+        // children yet: scrolling before layout leaves the sheet open at the top of the list.
+        rv.post {
+            val at = if (filterMode == 0) visible.indexOf(c.currentMediaItemIndex) else 0
+            rv.scrollToPosition(if (at >= 0) at else 0)
+        }
         dialog.setContentView(root)
         dialog.show()
     }
