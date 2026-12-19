@@ -220,6 +220,13 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
                 left = tanh(left)
                 right = tanh(right)
             }
+            // Insurance: a filter that ever reaches infinity would latch there and hiss until the
+            // track is restarted. Wipe the memories and drop the frame instead.
+            if (!left.isFinite() || !right.isFinite()) {
+                clearMemories()
+                left = 0f
+                right = 0f
+            }
 
             writeFrame(out, left, right, inputIsFloat)
             f++
@@ -261,7 +268,11 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
         return (bass + rest + (wet - rest) * d8Amount) * fall
     }
 
-    /** Direct-form I biquad. `channel` picks which memory slot this stage uses. */
+    /**
+     * Direct-form I biquad: `y = b0*x + b1*x1 + b2*x2 - na1*y1 - na2*y2`, so [na1] and [na2] hold
+     * the denominator coefficients exactly as the RBJ cookbook writes them. `channel` picks which
+     * memory slot this stage uses.
+     */
     private fun filter(stage: Int, channel: Int, x: Float): Float {
         val base = (stage * CHANNELS + channel) * 4
         val x1 = mem[base]
@@ -362,7 +373,14 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
         nb0[index] = ((1.0 + alpha * a) / a0).toFloat()
         nb1[index] = (-2.0 * cw / a0).toFloat()
         nb2[index] = ((1.0 - alpha * a) / a0).toFloat()
-        na1[index] = (2.0 * cw / a0).toFloat()
+        // [filter] implements `y = b0*x + b1*x1 + b2*x2 - na1*y1 - na2*y2`, so these arrays must
+        // hold RBJ's real denominator: a1 = -2cos(w0)/a0 and a2 = (1 - alpha/a)/a0.
+        // This line used to store +2cos(w0)/a0. That mirrors the pole pair through the origin, so
+        // the radius stays below 1 and nothing visibly diverges — but each bell turns into its own
+        // inverse: a +6 dB band at 1 kHz measured -42.9 dB at 1 kHz and +46 dB at 21.9 kHz. Ten of
+        // those in series deleted the music and fed the limiter a full-scale Nyquist buzz, which is
+        // the crackle/beep the Effect tab was reported to play instead of the song.
+        na1[index] = (-2.0 * cw / a0).toFloat()
         na2[index] = ((1.0 - alpha / a) / a0).toFloat()
     }
 
