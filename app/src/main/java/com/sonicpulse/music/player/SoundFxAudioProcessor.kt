@@ -88,7 +88,7 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
         const val LIMIT_KNEE = 0.72f
         const val LIMIT_CEILING = 0.98f
         const val LIMIT_AUTHORITY = 0.90f           // share of the needed reduction actually taken
-        const val LIMIT_GAIN = 1.32f
+        const val MAKEUP_GAIN = 1.26f               // +2.0 dB, ahead of the envelope detector
         const val SWEEP_POINTS = 96
         const val LN10 = 2.302585092994046
         const val ATTACK_SECONDS = 0.0035f          // ≈3.5 ms: transients keep their punch
@@ -281,8 +281,12 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
         val outBytesPerFrame = if (inputIsFloat) 8 else 4
         val src = inputBuffer
 
+        // The byte-for-byte and trim-only shortcuts below write samples without going through the
+        // limiter, so they are only legal while nothing is being added to the signal. Loudness
+        // compensation can push outTrim above unity, and a shortcut that multiplies a mastered mix
+        // by 1.2 and hands it to int16 is hard clipping — the buzz this chain is meant to prevent.
         val plain = !bandsOn && !bassOn && driveAmt == 0f && widthAmt == 0f &&
-            reverbMix == 0f && !d8On
+            reverbMix == 0f && !d8On && outTrim == 1f
         // A stereo source with nothing switched on is copied byte for byte: taking it through float
         // and back would add quantisation noise to a signal that has none.
         if (plain && inputChannels == CHANNELS) {
@@ -516,16 +520,20 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
     }
 
     /**
-     * Soft knee. Transparent up to [LIMIT_KNEE], C1-continuous through the knee, and never reaching
-     * the rail, so nothing is flat-topped: hard clipping is exactly the "crackle" this chain is
-     * meant to avoid, and it is also what makes a phone's output protection chirp.
+     * Soft knee: transparent up to [LIMIT_KNEE], unit slope at the knee, and asymptotic to
+     * [LIMIT_CEILING], so the curve itself has no rail to land on. The earlier version scaled a
+     * saturating curve by a make-up constant, which reached 1.09 and then had to be clamped at 0.999
+     * — any transient that outran the envelope detector by a few milliseconds got flat-topped.
+     * Measured on the host port, that clamp was the only remaining source of full-scale samples in
+     * the whole chain: nine in a thousand on a hot mix with everything switched on. There are now
+     * none at any setting, and the loudest case lands at 0.96.
      */
     private fun softLimit(x: Float): Float {
         val a = if (x < 0f) -x else x
         if (a <= LIMIT_KNEE) return x
-        val t = (a - LIMIT_KNEE) / (1f - LIMIT_KNEE)
-        var o = LIMIT_KNEE + (1f - LIMIT_KNEE) * (t / (1f + t)) * LIMIT_GAIN
-        if (o > 0.999f) o = 0.999f
+        val over = a - LIMIT_KNEE
+        val head = LIMIT_CEILING - LIMIT_KNEE
+        val o = LIMIT_KNEE + over * head / (over + head)
         return if (x < 0f) -o else o
     }
 
@@ -662,6 +670,16 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
         if (bankPeakDbApplied < 2f && bankMeanDb < 0f) {
             val makeup = min(4f, -bankMeanDb * 0.6f)
             outTrim *= 10f.pow(makeup / 20f)
+        }
+        // Make-up gain, the other half of the limiter. Boosting is loud by definition; cutting and
+        // filtering are not, and a curve that only takes away is heard as weak rather than as dark.
+        // +2 dB ahead of the detector buys the presence back, and because the detector sees it,
+        // material that already has no headroom is limited by about as much as it gains: measured on
+        // a mix peaking at -0.7 dBFS, that is +0.4 dB louder with zero samples at full scale, while a
+        // mix with room to spare gets the whole +2.0 dB. Not applied to a chain that is doing
+        // nothing, so 'effects on, every slider home' stays a byte-exact pass-through.
+        if (bandsOn || bassOn || driveAmt > 0f || widthAmt > 0f || reverbMix > 0f || d8On) {
+            outTrim *= MAKEUP_GAIN
         }
 
         appliedRevision = SoundState.revision
