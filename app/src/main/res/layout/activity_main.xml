@@ -138,7 +138,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="match_parent"
                     android:clipToPadding="false"
-                    android:paddingBottom="152dp" />
+                    android:paddingBottom="140dp" />
             </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
         </LinearLayout>
 
@@ -261,7 +261,7 @@
                     android:layout_height="0dp"
                     android:layout_weight="1"
                     android:clipToPadding="false"
-                    android:paddingBottom="152dp" />
+                    android:paddingBottom="140dp" />
             </LinearLayout>
 
             <TextView
@@ -280,84 +280,8 @@
                 android:layout_height="0dp"
                 android:layout_weight="1"
                 android:clipToPadding="false"
-                android:paddingBottom="152dp"
+                android:paddingBottom="140dp"
                 android:visibility="gone" />
-        </LinearLayout>
-
-        <!-- EXPLORE TAB: New releases / Charts, moods, genres and decades straight from YouTube Music -->
-        <LinearLayout
-            android:id="@+id/exploreContainer"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:orientation="vertical"
-            android:visibility="gone">
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:paddingStart="14dp"
-                android:paddingTop="4dp"
-                android:paddingEnd="18dp"
-                android:paddingBottom="8dp">
-
-                <ImageView
-                    android:id="@+id/btnExploreBack"
-                    android:layout_width="40dp"
-                    android:layout_height="40dp"
-                    android:layout_marginEnd="10dp"
-                    android:background="@drawable/bg_glass_circle"
-                    android:clickable="true"
-                    android:contentDescription="Back"
-                    android:focusable="true"
-                    android:padding="10dp"
-                    android:src="@drawable/ic_arrow_back"
-                    android:visibility="gone"
-                    app:tint="@color/text_primary" />
-
-                <TextView
-                    android:id="@+id/tvExploreTitle"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:ellipsize="end"
-                    android:letterSpacing="-0.02"
-                    android:maxLines="1"
-                    android:text="Explore"
-                    android:textColor="@color/text_primary"
-                    android:textSize="27sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
-
-            <ProgressBar
-                android:id="@+id/progressExplore"
-                style="?android:attr/progressBarStyleHorizontal"
-                android:layout_width="match_parent"
-                android:layout_height="2.5dp"
-                android:indeterminate="true"
-                android:indeterminateTint="@color/accent_pulse"
-                android:visibility="gone" />
-
-            <TextView
-                android:id="@+id/tvExploreStatus"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center"
-                android:padding="28dp"
-                android:textColor="@color/text_secondary"
-                android:textSize="14sp"
-                android:visibility="gone" />
-
-            <androidx.recyclerview.widget.RecyclerView
-                android:id="@+id/rvExplore"
-                android:layout_width="match_parent"
-                android:layout_height="0dp"
-                android:layout_weight="1"
-                android:clipToPadding="false"
-                android:paddingStart="12dp"
-                android:paddingEnd="12dp"
-                android:paddingBottom="152dp" />
         </LinearLayout>
 
         <!-- LIBRARY TAB (Metrolist M3 Expressive Grid/List + Smart Cards + New Playlist FAB) -->
@@ -562,7 +486,7 @@
                         android:layout_height="match_parent"
                         android:clipToPadding="false"
                         android:paddingHorizontal="10dp"
-                        android:paddingBottom="176dp" />
+                        android:paddingBottom="162dp" />
                 </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
             </LinearLayout>
 
@@ -573,7 +497,7 @@
                 android:layout_height="48dp"
                 android:layout_gravity="bottom|end"
                 android:layout_marginEnd="16dp"
-                android:layout_marginBottom="88dp"
+                android:layout_marginBottom="74dp"
                 android:background="@drawable/bg_fab_pill"
                 android:clickable="true"
                 android:elevation="6dp"
@@ -617,9 +541,9 @@
                 android:layout_width="match_parent"
                 android:layout_height="60dp"
                 android:layout_gravity="bottom"
-                android:layout_marginStart="12dp"
-                android:layout_marginEnd="12dp"
-                android:layout_marginBottom="12dp"
+                android:layout_marginStart="20dp"
+                android:layout_marginEnd="20dp"
+                android:layout_marginBottom="6dp"
                 android:alpha="0"
                 android:background="@drawable/bg_glass_nav"
                 android:clickable="true"
@@ -727,9 +651,9 @@
                 android:layout_width="match_parent"
                 android:layout_height="64dp"
                 android:layout_gravity="bottom"
-                android:layout_marginStart="12dp"
-                android:layout_marginEnd="12dp"
-                android:layout_marginBottom="80dp"
+                android:layout_marginStart="20dp"
+                android:layout_marginEnd="20dp"
+                android:layout_marginBottom="74dp"
                 android:background="@drawable/bg_glass_mini"
                 android:clickable="true"
                 android:elevation="12dp"
@@ -816,9 +740,9 @@
                 android:layout_width="match_parent"
                 android:layout_height="60dp"
                 android:layout_gravity="bottom"
-                android:layout_marginStart="12dp"
-                android:layout_marginEnd="12dp"
-                android:layout_marginBottom="12dp"
+                android:layout_marginStart="20dp"
+                android:layout_marginEnd="20dp"
+                android:layout_marginBottom="6dp"
                 android:background="@drawable/bg_glass_nav"
                 android:elevation="10dp"
                 android:orientation="horizontal"
@@ -827,12 +751,6 @@
 
                 <include layout="@layout/item_nav_tab"
                     android:id="@+id/navHome"
-                    android:layout_width="0dp"
-                    android:layout_height="match_parent"
-                    android:layout_weight="1" />
-
-                <include layout="@layout/item_nav_tab"
-                    android:id="@+id/navExplore"
                     android:layout_width="0dp"
                     android:layout_height="match_parent"
                     android:layout_weight="1" />

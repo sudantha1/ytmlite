@@ -1,6 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?><!-- Base shape for a category tile; the fill colour is set in code. -->
-<shape xmlns:android="http://schemas.android.com/apk/res/android"
-    android:shape="rectangle">
-    <solid android:color="#2B2B2B" />
-    <corners android:radius="20dp" />
-</shape>
