@@ -781,7 +781,7 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
         private var combDamp = Array(2) { FloatArray(6) }
         private var combFeedback = Array(2) { FloatArray(6) }
         /** Three allpass stages per ear: [ear][stage]. Diffusion, not delay. */
-        private var allpass = Array(2) { FloatArray(allpassTunings.size) }
+        private var allpass = Array(2) { ear -> Array(allpassTunings.size) { i -> FloatArray(allpassTunings[i]) } }
         private var allpassHeads = Array(2) { IntArray(allpassTunings.size) }
         private var pre = Array(2) { FloatArray(1000) }
         private var preHeads = IntArray(2)
