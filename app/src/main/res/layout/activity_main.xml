@@ -284,6 +284,13 @@
                 android:visibility="gone" />
         </LinearLayout>
 
+        <!-- EFFECTS TAB: presets, 10-band equalizer, tone, speed and 8D (built in SoundTabView) -->
+        <FrameLayout
+            android:id="@+id/effectContainer"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone" />
+
         <!-- LIBRARY TAB (Metrolist M3 Expressive Grid/List + Smart Cards + New Playlist FAB) -->
         <FrameLayout
             android:id="@+id/libraryContainer"
@@ -751,6 +758,12 @@
 
                 <include layout="@layout/item_nav_tab"
                     android:id="@+id/navHome"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1" />
+
+                <include layout="@layout/item_nav_tab"
+                    android:id="@+id/navEffect"
                     android:layout_width="0dp"
                     android:layout_height="match_parent"
                     android:layout_weight="1" />

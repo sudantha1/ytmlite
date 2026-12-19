@@ -77,6 +77,7 @@ import com.sonicpulse.music.data.SearchResultItem
 import com.sonicpulse.music.data.SongItem
 import com.sonicpulse.music.data.SonicPulseEngine
 import com.sonicpulse.music.player.DirectAudioCache
+import com.sonicpulse.music.player.SoundState
 import com.sonicpulse.music.player.PlaybackService
 import com.sonicpulse.music.ui.AppDialogs
 import com.sonicpulse.music.ui.ChipAdapter
@@ -91,6 +92,7 @@ import com.sonicpulse.music.ui.SearchSuggestionRow
 import com.sonicpulse.music.ui.SettingsActivity
 import com.sonicpulse.music.ui.SmartLibraryId
 import com.sonicpulse.music.ui.SongAdapter
+import com.sonicpulse.music.ui.SoundTabView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -100,7 +102,7 @@ import kotlinx.coroutines.withContext
 
 class MainActivity : AppCompatActivity() {
 
-    private enum class MainTab { HOME, LIBRARY, SEARCH }
+    private enum class MainTab { HOME, EFFECTS, LIBRARY, SEARCH }
     private enum class LibraryFilter(val label: String) {
         ALL("All"),
         PLAYLISTS("Playlists"),
@@ -138,6 +140,8 @@ class MainActivity : AppCompatActivity() {
         val label: TextView
     )
     private lateinit var navTabs: Map<MainTab, NavTab>
+    private lateinit var effectContainer: FrameLayout
+    private var soundTab: SoundTabView? = null
 
     // Home views
     private lateinit var homeContainer: LinearLayout
@@ -332,6 +336,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         AccountPrefs.init(this)
+        SoundState.init(this)
         DirectAudioCache.init(this)
         SonicPulseEngine.init(this)
         libraryDb = LibraryDatabase.get(this)
@@ -369,6 +374,7 @@ class MainActivity : AppCompatActivity() {
             val controller = runCatching { controllerFuture?.get() }.getOrNull() ?: return@addListener
             mediaController = controller
             controller.addListener(playerListener)
+            pushSoundState()
             updateGreeting()
         syncMiniPlayerWithController()
         }, ContextCompat.getMainExecutor(this))
@@ -432,10 +438,12 @@ class MainActivity : AppCompatActivity() {
         navBar = findViewById(R.id.navBar)
         navTabs = mapOf(
             MainTab.HOME to bindNavTab(R.id.navHome, R.drawable.ic_home, "Home"),
+            MainTab.EFFECTS to bindNavTab(R.id.navEffect, R.drawable.ic_tune, "Effect"),
             MainTab.LIBRARY to bindNavTab(R.id.navLibrary, R.drawable.ic_library, "Library"),
             MainTab.SEARCH to bindNavTab(R.id.navSearch, R.drawable.ic_search, "Search")
         )
         miniDock = findViewById(R.id.miniDock)
+        effectContainer = findViewById(R.id.effectContainer)
         flDockTab = findViewById(R.id.flDockTab)
         ivDockTab = findViewById(R.id.ivDockTab)
         ivDockThumb = findViewById(R.id.ivDockThumb)
@@ -793,10 +801,12 @@ class MainActivity : AppCompatActivity() {
 
         val targetView: View = when (tab) {
             MainTab.HOME -> homeContainer
+            MainTab.EFFECTS -> effectContainer
             MainTab.SEARCH -> searchContainer
             MainTab.LIBRARY -> libraryContainer
         }
         homeContainer.visibility = if (tab == MainTab.HOME) View.VISIBLE else View.GONE
+        effectContainer.visibility = if (tab == MainTab.EFFECTS) View.VISIBLE else View.GONE
         searchContainer.visibility = if (tab == MainTab.SEARCH) View.VISIBLE else View.GONE
         libraryContainer.visibility = if (tab == MainTab.LIBRARY) View.VISIBLE else View.GONE
 
@@ -808,6 +818,7 @@ class MainActivity : AppCompatActivity() {
                 updateGreeting()
                 if (!homeLoadedFromNetwork) loadHomeFeed(force = false)
             }
+            MainTab.EFFECTS -> ensureSoundTab().refresh()
             MainTab.SEARCH -> {
                 if (etSearch.text.isNullOrBlank()) {
                     showRecentSearchesState()
@@ -2078,6 +2089,7 @@ class MainActivity : AppCompatActivity() {
         ivDockTab.setImageResource(
             when (currentTab) {
                 MainTab.HOME -> R.drawable.ic_home
+                MainTab.EFFECTS -> R.drawable.ic_tune
                 MainTab.SEARCH -> R.drawable.ic_search
                 MainTab.LIBRARY -> R.drawable.ic_library
             }
@@ -2087,6 +2099,11 @@ class MainActivity : AppCompatActivity() {
     private fun scrollCurrentTabToTop() {
         val rv = when (currentTab) {
             MainTab.HOME -> rvHomeFeed
+            // The sound tab scrolls a ScrollView, so it cannot share the recycler path below.
+            MainTab.EFFECTS -> {
+                soundTab?.smoothScrollTo(0, 0)
+                return
+            }
             MainTab.SEARCH ->
                 if (rvSearchResults.visibility == View.VISIBLE) rvSearchResults else rvRecentSearches
             MainTab.LIBRARY -> rvLibrary
@@ -2167,6 +2184,40 @@ class MainActivity : AppCompatActivity() {
     private fun installDockCollapse() {
         listOf(rvHomeFeed, rvSearchResults, rvRecentSearches, rvLibrary)
             .forEach { it.addOnScrollListener(dockScrollListener) }
+    }
+
+    // ================= EFFECTS TAB =================
+
+    /**
+     * Built the first time the tab is opened: it is a long view tree and a cold start should not pay
+     * for it. Re-opening only re-reads [SoundState], so the widgets never drift from the audio chain.
+     */
+    private fun ensureSoundTab(): SoundTabView {
+        soundTab?.let { return it }
+        val view = SoundTabView(this).apply {
+            onSoundChanged = { pushSoundState() }
+            onDone = { switchTab(MainTab.HOME) }
+        }
+        effectContainer.addView(
+            view,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        soundTab = view
+        return view
+    }
+
+    /**
+     * Hands a change to the player. Tempo and pitch go over the controller; the EQ, tone and 8D knobs
+     * are read straight out of [SoundState] by the audio processor on the playback thread, and the
+     * custom command exists only so the service can step hardware offload out of the way.
+     */
+    private fun pushSoundState() {
+        val controller = mediaController ?: return
+        runCatching { controller.playbackParameters = SoundState.playbackParameters() }
+        runCatching { controller.sendCustomCommand(PlaybackService.CMD_SET_SOUND, Bundle.EMPTY) }
     }
 
     // ================= TIME BASED GREETING =================

@@ -138,6 +138,8 @@ class PlaybackService : MediaSessionService() {
 
         player = ExoPlayer.Builder(this)
             .setMediaSourceFactory(mediaSourceFactory)
+            // Owns the audio sink so the Effects tab has a real PCM stage to work on.
+            .setRenderersFactory(SoundRenderersFactory(this))
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
@@ -301,6 +303,7 @@ class PlaybackService : MediaSessionService() {
                     .add(CMD_LOAD_MORE_QUEUE)
                     .add(CMD_RESET_RADIO_STATE)
                     .add(CMD_APPLY_SETTINGS)
+                    .add(CMD_SET_SOUND)
                     .build()
                 return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                     .setAvailableSessionCommands(sessionCommands)
@@ -349,6 +352,7 @@ class PlaybackService : MediaSessionService() {
                     }
 
                     ACTION_APPLY_SETTINGS -> applyUserSettings()
+                    ACTION_SET_SOUND -> applySoundChain()
                 }
                 return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
             }
@@ -382,6 +386,27 @@ class PlaybackService : MediaSessionService() {
             ACTION_APPLY_SETTINGS -> applyUserSettings()
         }
         return super.onStartCommand(intent, flags, startId)
+    }
+
+    /**
+     * Pushes the sound chain state onto the player.
+     *
+     * The processor reads [SoundState] directly on the playback thread, so only two things need doing
+     * here: re-apply tempo/pitch, and — on the first switch-on — leave hardware audio offload behind.
+     * Offload hands encoded buffers straight to the DSP path and no audio processors run there, so the
+     * current track has to be re-prepared once before the EQ is audible. Going the other way needs no
+     * restart: the preference simply lets the next track use the hardware path again.
+     */
+    private fun applySoundChain() {
+        SoundState.init(applicationContext)
+        runCatching { player.playbackParameters = SoundState.playbackParameters() }
+        if (SoundState.active && offloadEnabled) {
+            applyAudioOffload(false)
+            restartCurrentTrack(
+                runCatching { player.currentMediaItem }.getOrNull(),
+                AccountPrefs.audioQuality
+            )
+        }
     }
 
     private fun applyAudioOffload(enabled: Boolean) {
@@ -909,6 +934,7 @@ class PlaybackService : MediaSessionService() {
         const val ACTION_RESET_RADIO_STATE = "com.sonicpulse.music.ACTION_RESET_RADIO_STATE"
 
         const val ACTION_APPLY_SETTINGS = "com.sonicpulse.music.ACTION_APPLY_SETTINGS"
+        const val ACTION_SET_SOUND = "com.sonicpulse.music.ACTION_SET_SOUND"
 
         const val ACTION_WIDGET_PLAY_PAUSE = "com.sonicpulse.music.WIDGET_PLAY_PAUSE"
         const val ACTION_WIDGET_NEXT = "com.sonicpulse.music.WIDGET_NEXT"
@@ -920,6 +946,7 @@ class PlaybackService : MediaSessionService() {
         val CMD_LOAD_MORE_QUEUE = SessionCommand(ACTION_LOAD_MORE_QUEUE, Bundle.EMPTY)
         val CMD_RESET_RADIO_STATE = SessionCommand(ACTION_RESET_RADIO_STATE, Bundle.EMPTY)
         val CMD_APPLY_SETTINGS = SessionCommand(ACTION_APPLY_SETTINGS, Bundle.EMPTY)
+        val CMD_SET_SOUND = SessionCommand(ACTION_SET_SOUND, Bundle.EMPTY)
     }
 }
 

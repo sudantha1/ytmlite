@@ -16,6 +16,9 @@
     <color name="text_primary">#FFFFFF</color>
     <color name="text_secondary">#B3B3B3</color>
     <color name="text_muted">#808080</color>
+    <!-- Effects tab accents: the reference design is red, everything else stays monochrome. -->
+    <color name="sound_accent">#FFE4544C</color>
+    <color name="sound_accent_soft">#33E4544C</color>
     <color name="divider_dark">#2A2A2A</color>
     <!-- Settings, the account sheet and the choice/create dialogs are monochrome on purpose:
          selected states use a brighter fill + white keyline instead of coloured accents, so no
