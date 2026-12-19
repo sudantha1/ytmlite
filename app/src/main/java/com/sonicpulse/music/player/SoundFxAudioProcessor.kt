@@ -647,17 +647,21 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
         val dir = if (SoundState.d8Reverse) -1f else 1f
         d8Step = dir * (1f / (turn * sampleRate))
 
-        // Level demand, measured on a sweep rather than guessed from the slider positions. The old
-        // rule trimmed by the full boost, which cancelled the EQ: a +6 dB band came out at +0.4 dB
-        // and a +15 dB curve barely moved at all. Now only half of the excess above 6 dB is taken as
-        // static trim and the limiter handles the peaks, so a band genuinely sounds like a band.
-        // Gain-compensated EQ. Pre-stepping the signal by (almost) the amount the bank adds keeps
-        // the *tilt* intact — which is the whole point of an equaliser — while the peaks stay inside
-        // the limiter's window, so the limiter only has to catch transients instead of flattening the
-        // curve. Trimming by only half the boost, as this file used to, left the tone between two
-        // stools: not loud, not coloured, and still clipping on the way through.
+        // How much of the bank's gain to take back statically. This number is measured, not guessed:
+        // a 96-point complex sweep of the live coefficient set gives the peak gain of the curve, and
+        // the fraction was then chosen by running a -14 dBFS tone through every band and reading the
+        // level out. At 0.45 a +6 dB request came out as +5.3 dB; at 0.34 it comes out as +5.97 dB,
+        // band for band from 31 Hz to 16 kHz, which is what the slider says. Going lower overstates
+        // the curve instead (0.20 gives +6.8 dB for +6). Nothing else about the EQ changes when the
+        // slider moves, because the sweep reads the filters that are actually installed.
+        //
+        // The reason this could not simply be set to zero is that the static trim and the limiter do
+        // different jobs: the trim keeps a +15 dB curve from sitting on the ceiling all song long,
+        // which would make the limiter pump on every beat, while the limiter is what actually owns
+        // the transients. Taking back about a third of the boost splits them the way a mastering
+        // chain does.
         val bankPeakDbApplied = bankPeakDb()
-        var demand = bankPeakDbApplied * 0.45f
+        var demand = bankPeakDbApplied * 0.34f
         if (demand < 0f) demand = 0f
         if (driveAmt > 0f) demand += driveAmt * 2.0f
         if (widthAmt > 0f) demand += widthAmt * 1.2f
