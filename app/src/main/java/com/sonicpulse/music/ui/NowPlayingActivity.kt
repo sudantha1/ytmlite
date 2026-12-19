@@ -1349,7 +1349,6 @@ class NowPlayingActivity : AppCompatActivity() {
     private fun showRowMenu(anchor: View, actions: List<RowAction>) {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundResource(R.drawable.bg_menu_card)
             setPadding(dp(6), dp(6), dp(6), dp(6))
         }
         // (View, int, int, boolean) is the signature that takes a focusable flag — the three-argument
@@ -1357,7 +1356,12 @@ class NowPlayingActivity : AppCompatActivity() {
         val popup = PopupWindow(
             card, dp(216), ViewGroup.LayoutParams.WRAP_CONTENT, true
         ).apply {
-            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            // The card shape goes on the window, not the content view: PopupWindow draws its shadow and
+            // clips its backdrop frame from that drawable, so this is what gives the menu a rounded
+            // panel with depth instead of a flat rectangle floating on nothing.
+            setBackgroundDrawable(
+                ContextCompat.getDrawable(this@NowPlayingActivity, R.drawable.bg_menu_card)
+            )
             elevation = dp(16).toFloat()
             isOutsideTouchable = true
             inputMethodMode = PopupWindow.INPUT_METHOD_NOT_NEEDED
