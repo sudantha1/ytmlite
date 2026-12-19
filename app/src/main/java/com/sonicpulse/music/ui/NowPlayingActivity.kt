@@ -1150,7 +1150,6 @@ class NowPlayingActivity : AppCompatActivity() {
             endChip.setTextColor(if (endOfSong) ambientOnAccent else Color.WHITE)
         }
         fun dimWheels(dim: Boolean) {
-            wheelRow.alpha = if (dim) 0.4f else 1f
             // Disabling the container does not disable its children, so the wheels themselves are
             // turned off; otherwise the time keeps scrolling behind a chip that says it is moot.
             wheels.forEach { it.isEnabled = !dim }
