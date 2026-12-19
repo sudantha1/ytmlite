@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Active round player button: filled with the artwork-derived accent, so shuffle/repeat/timer
+     read as switched on the way the reference does it. Tinted at runtime. -->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="#33000000">
+    <item>
+        <shape android:shape="oval">
+            <solid android:color="@color/player_pill" />
+        </shape>
+    </item>
+</ripple>

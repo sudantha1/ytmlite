@@ -20,6 +20,17 @@
     <color name="sound_accent">#FFE4544C</color>
     <color name="sound_accent_soft">#33E4544C</color>
     <color name="divider_dark">#2A2A2A</color>
+
+    <!-- Now-playing screen. The pale fill is replaced at runtime by a colour pulled out of the
+         current artwork, so the whole screen is tinted by the cover the way the reference is. -->
+    <color name="player_circle">#2EFFFFFF</color>
+    <color name="player_track">#3DFFFFFF</color>
+    <color name="player_pill">#FFFFFFFF</color>
+    <color name="player_pill_text">#FF0B0F0C</color>
+    <color name="player_header_pill">#24FFFFFF</color>
+    <color name="sheet_card">#1AFFFFFF</color>
+    <color name="sheet_chip">#24FFFFFF</color>
+    <color name="sheet_scrim">#F2000000</color>
     <!-- Settings, the account sheet and the choice/create dialogs are monochrome on purpose:
          selected states use a brighter fill + white keyline instead of coloured accents, so no
          accent colours are defined for them. -->

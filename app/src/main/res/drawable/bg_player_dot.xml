@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The endpoint dot the reference draws at the far end of the remaining track. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="oval">
+    <solid android:color="#66FFFFFF" />
+    <size
+        android:width="5dp"
+        android:height="5dp" />
+</shape>

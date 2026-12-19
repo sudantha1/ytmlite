@@ -82,20 +82,33 @@ class NowPlayingActivity : AppCompatActivity() {
     private lateinit var tvCurrentTime: TextView
     private lateinit var tvTotalTime: TextView
     private lateinit var btnPrev: ImageButton
-    private lateinit var btnPlayPause: ImageButton
+    /** The reference's play control is a wide capsule that carries the word, not a bare glyph. */
+    private lateinit var btnPlayPause: View
+    private lateinit var ivPlayPause: ImageView
+    private lateinit var tvPlayPauseLabel: TextView
     private lateinit var btnNext: ImageButton
+    private lateinit var tvContext: TextView
 
     private lateinit var actionQueue: View
     private lateinit var actionSleepTimer: View
     private lateinit var ivSleepTimer: ImageView
-    private lateinit var tvSleepTimerLabel: TextView
     private lateinit var actionShuffle: View
     private lateinit var ivShuffle: ImageView
-    private lateinit var tvShuffleLabel: TextView
     private lateinit var actionLyrics: View
     private lateinit var actionRepeat: View
     private lateinit var ivRepeat: ImageView
-    private lateinit var tvRepeatLabel: TextView
+
+    /**
+     * Colour taken from the current cover art. The reference tints the whole screen - background,
+     * play capsule, active toggles - with the artwork rather than a fixed brand colour, which is why
+     * the same screen reads pale green on one album and purple on another. Until a cover is read it
+     * stays white, and every control is painted from these two values so a repaint is one call.
+     */
+    private var ambientAccent = Color.WHITE
+    private var ambientOnAccent = 0xFF0B0F0C.toInt()
+
+    /** Dark, hue-matched surface for sheets opened from this screen (the queue, the timer). */
+    private var ambientSurface = 0xFF141414.toInt()
 
     private var progressJob: Job? = null
     private var sleepTimerJob: Job? = null
@@ -106,7 +119,7 @@ class NowPlayingActivity : AppCompatActivity() {
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            btnPlayPause.setImageResource(if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play)
+            setPlayPauseGlyph(isPlaying)
             animateArtworkState(isPlaying)
             if (isPlaying) startProgressLoop() else {
                 progressJob?.cancel()
@@ -164,19 +177,19 @@ class NowPlayingActivity : AppCompatActivity() {
         tvTotalTime = findViewById(R.id.tvNowTotalTime)
         btnPrev = findViewById(R.id.btnNowPrev)
         btnPlayPause = findViewById(R.id.btnNowPlayPause)
+        ivPlayPause = findViewById(R.id.ivNowPlayPause)
+        tvPlayPauseLabel = findViewById(R.id.tvNowPlayPauseLabel)
+        tvContext = findViewById(R.id.tvNowContext)
         btnNext = findViewById(R.id.btnNowNext)
 
         actionQueue = findViewById(R.id.actionQueue)
         actionSleepTimer = findViewById(R.id.actionSleepTimer)
         ivSleepTimer = findViewById(R.id.ivSleepTimer)
-        tvSleepTimerLabel = findViewById(R.id.tvSleepTimerLabel)
         actionShuffle = findViewById(R.id.actionShuffle)
         ivShuffle = findViewById(R.id.ivShuffle)
-        tvShuffleLabel = findViewById(R.id.tvShuffleLabel)
         actionLyrics = findViewById(R.id.actionLyrics)
         actionRepeat = findViewById(R.id.actionRepeat)
         ivRepeat = findViewById(R.id.ivNowRepeat)
-        tvRepeatLabel = findViewById(R.id.tvNowRepeatLabel)
 
         val basePadH = rootContainer.paddingLeft
         val basePadTop = rootContainer.paddingTop
@@ -213,24 +226,19 @@ class NowPlayingActivity : AppCompatActivity() {
 
         sleepTimerJob = lifecycleScope.launch {
             SleepTimerManager.remainingMs.collectLatest { remaining ->
-                val accent = ContextCompat.getColor(this@NowPlayingActivity, R.color.accent_pulse)
-                val muted = ContextCompat.getColor(this@NowPlayingActivity, R.color.text_secondary)
-                if (remaining == -1L) {
+                // The reference shows the running timer twice: a countdown chip in the header and the
+                // toggle in the bottom row filled with the accent, so 'something will stop this soon'
+                // is visible without reading a number.
+                val running = remaining == -1L || remaining > 0L
+                paintToggle(actionSleepTimer, ivSleepTimer, running)
+                if (running) {
                     tvSleepBadge.visibility = View.VISIBLE
-                    tvSleepBadge.text = "End"
-                    ImageViewCompat.setImageTintList(ivSleepTimer, ColorStateList.valueOf(accent))
-                    tvSleepTimerLabel.setTextColor(accent)
-                } else if (remaining > 0L) {
-                    tvSleepBadge.visibility = View.VISIBLE
-                    val mins = (remaining / 60_000L) + 1L
-                    tvSleepBadge.text = "${mins}m"
-                    ImageViewCompat.setImageTintList(ivSleepTimer, ColorStateList.valueOf(accent))
-                    tvSleepTimerLabel.setTextColor(accent)
+                    tvSleepBadge.text = if (remaining == -1L) "End"
+                    else "${(remaining / 60_000L) + 1L}m"
+                    tvSleepBadge.setTextColor(ambientAccent)
                 } else {
                     tvSleepBadge.text = ""
                     tvSleepBadge.visibility = View.GONE
-                    ImageViewCompat.setImageTintList(ivSleepTimer, ColorStateList.valueOf(muted))
-                    tvSleepTimerLabel.setTextColor(muted)
                 }
             }
         }
@@ -361,6 +369,44 @@ class NowPlayingActivity : AppCompatActivity() {
         }.start()
     }
 
+    private fun setPlayPauseGlyph(isPlaying: Boolean) {
+        ivPlayPause.setImageResource(if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play)
+        tvPlayPauseLabel.text = if (isPlaying) "Pause" else "Play"
+    }
+
+    /**
+     * Paints one of the round toggles. On means filled with the artwork accent and a dark glyph -
+     * the reference's state is legible at a glance precisely because the disc itself changes, not
+     * only the icon colour, and there are no labels under these buttons to say it instead.
+     */
+    private fun paintToggle(container: View, icon: ImageView, active: Boolean) {
+        if (active) {
+            container.setBackgroundResource(R.drawable.bg_player_circle_active)
+            container.backgroundTintList = ColorStateList.valueOf(ambientAccent)
+            ImageViewCompat.setImageTintList(icon, ColorStateList.valueOf(ambientOnAccent))
+        } else {
+            container.setBackgroundResource(R.drawable.bg_player_circle)
+            container.backgroundTintList = null
+            ImageViewCompat.setImageTintList(
+                icon,
+                ColorStateList.valueOf(ContextCompat.getColor(this, R.color.text_secondary))
+            )
+        }
+    }
+
+    /** Re-applies the current accent to everything that is tinted by the artwork. */
+    private fun repaintAmbient() {
+        val accent = ColorStateList.valueOf(ambientAccent)
+        seekBar.progressTintList = accent
+        seekBar.thumbTintList = accent
+        pbBuffering.indeterminateTintList = accent
+        btnPlayPause.backgroundTintList = accent
+        tvSleepBadge.setTextColor(accent)
+        updateShuffleUi(mediaController?.shuffleModeEnabled == true)
+        mediaController?.let { updateRepeatUi(it.repeatMode) }
+        if (SleepTimerManager.isActive) paintToggle(actionSleepTimer, ivSleepTimer, true)
+    }
+
     private fun animateArtworkState(isPlaying: Boolean) {
         val target = if (isPlaying) 1.0f else 0.93f
         ivArtwork.animate()
@@ -373,7 +419,7 @@ class NowPlayingActivity : AppCompatActivity() {
     private fun syncAll() {
         val c = mediaController ?: return
         syncMetadata()
-        btnPlayPause.setImageResource(if (c.isPlaying) R.drawable.ic_pause else R.drawable.ic_play)
+        setPlayPauseGlyph(c.isPlaying)
         animateArtworkState(c.isPlaying)
         pbBuffering.visibility = if (c.playbackState == Player.STATE_BUFFERING) View.VISIBLE else View.GONE
         updateRepeatUi(c.repeatMode)
@@ -388,6 +434,7 @@ class NowPlayingActivity : AppCompatActivity() {
         val md = c.mediaMetadata
         tvTitle.text = md.title ?: ""
         tvArtist.text = md.artist ?: ""
+        tvContext.text = md.albumTitle?.toString()?.takeIf { it.isNotBlank() } ?: "Now playing"
 
         val mediaId = item?.mediaId
         val videoId = mediaId?.let { SongItem.extractVideoId(it) }.orEmpty()
@@ -447,7 +494,29 @@ class NowPlayingActivity : AppCompatActivity() {
                 intArrayOf(topColor, midColor, baseBg)
             )
             rootContainer.background = gradient
+            ambientSurface = ColorUtils.blendARGB(dominant, Color.BLACK, 0.62f)
+            palette?.let { ambientAccent = readableAccent(it) }
+            repaintAmbient()
         }
+    }
+
+    /**
+     * The accent the reference uses is a soft, pale version of the cover's dominant hue - not the
+     * saturated swatch Palette offers, and never so dark that a black label on it would be unreadable.
+     * Saturation is capped and lightness floored in HSL, which keeps a green cover green and a purple
+     * cover purple without any of them turning into a muddy mid-tone.
+     */
+    private fun readableAccent(palette: Palette): Int {
+        // getLightVibrantColor(Int) already returns the fallback, so there is nothing to elvis here;
+        // an elvis on a non-null Int is a compile error.
+        val seed = palette.getLightVibrantColor(
+            palette.getVibrantColor(palette.getDominantColor(Color.WHITE))
+        )
+        val hsl = FloatArray(3)
+        ColorUtils.colorToHSL(seed, hsl)
+        hsl[1] = hsl[1].coerceIn(0.18f, 0.46f)
+        hsl[2] = hsl[2].coerceAtLeast(0.74f)
+        return ColorUtils.HSLToColor(hsl)
     }
 
     private fun updateFavoriteIcon() {
@@ -463,37 +532,15 @@ class NowPlayingActivity : AppCompatActivity() {
     }
 
     private fun updateShuffleUi(enabled: Boolean) {
-        val color = ContextCompat.getColor(
-            this,
-            if (enabled) R.color.accent_pulse else R.color.text_secondary
-        )
-        ImageViewCompat.setImageTintList(ivShuffle, ColorStateList.valueOf(color))
-        tvShuffleLabel.setTextColor(color)
+        paintToggle(actionShuffle, ivShuffle, enabled)
     }
 
     private fun updateRepeatUi(repeatMode: Int) {
-        val accent = ContextCompat.getColor(this, R.color.accent_pulse)
-        val muted = ContextCompat.getColor(this, R.color.text_secondary)
-        when (repeatMode) {
-            Player.REPEAT_MODE_ONE -> {
-                ivRepeat.setImageResource(R.drawable.ic_repeat_one)
-                ImageViewCompat.setImageTintList(ivRepeat, ColorStateList.valueOf(accent))
-                tvRepeatLabel.text = "One"
-                tvRepeatLabel.setTextColor(accent)
-            }
-            Player.REPEAT_MODE_ALL -> {
-                ivRepeat.setImageResource(R.drawable.ic_repeat)
-                ImageViewCompat.setImageTintList(ivRepeat, ColorStateList.valueOf(accent))
-                tvRepeatLabel.text = "All"
-                tvRepeatLabel.setTextColor(accent)
-            }
-            else -> {
-                ivRepeat.setImageResource(R.drawable.ic_repeat)
-                ImageViewCompat.setImageTintList(ivRepeat, ColorStateList.valueOf(muted))
-                tvRepeatLabel.text = "Repeat"
-                tvRepeatLabel.setTextColor(muted)
-            }
-        }
+        // With no label under the button, 'repeat one' has to be told apart by the glyph itself.
+        ivRepeat.setImageResource(
+            if (repeatMode == Player.REPEAT_MODE_ONE) R.drawable.ic_repeat_one else R.drawable.ic_repeat
+        )
+        paintToggle(actionRepeat, ivRepeat, repeatMode != Player.REPEAT_MODE_OFF)
     }
 
     private fun showSongOptions() {
@@ -973,82 +1020,275 @@ class NowPlayingActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * Sleep timer, built the way the reference does it: a moon, the title, two wheels for hour and
+     * minute, an "End of song" chip that stands in for the wheels, and an Advanced options row that
+     * folds out the two behaviours worth choosing — whether playback actually stops when the timer
+     * ends, and whether the last minute slides to silence instead of being cut off mid-word.
+     *
+     * It opens pre-filled from whatever is already running, so re-opening it shows the remaining time
+     * rather than an arbitrary default.
+     */
     private fun showSleepTimerDialog() {
-        val panel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(24, 12, 24, 8)
-        }
-        val heading = TextView(this).apply {
-            text = "Sleep timer"
-            textSize = 24f
-            setTextColor(getColor(R.color.text_primary))
-            gravity = Gravity.CENTER
-            setPadding(0, 8, 0, 14)
-        }
-        panel.addView(heading)
-
-        val pickers = LinearLayout(this).apply { gravity = Gravity.CENTER }
-        val hours = NumberPicker(this).apply { minValue = 0; maxValue = 23; wrapSelectorWheel = true }
-        val mins = NumberPicker(this).apply { minValue = 0; maxValue = 59; wrapSelectorWheel = true; value = 30 }
-        pickers.addView(hours, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        val colon = TextView(this).apply { text = ":"; textSize = 24f; setTextColor(getColor(R.color.text_secondary)) }
-        pickers.addView(colon)
-        pickers.addView(mins, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        panel.addView(pickers)
-
-        val endOfSong = CheckBox(this).apply {
-            text = "End of current song"
-            setTextColor(getColor(R.color.text_primary))
-            buttonTintList = ColorStateList.valueOf(getColor(R.color.accent_pulse))
-        }
-        panel.addView(endOfSong)
-        val stopWhenDone = CheckBox(this).apply {
-            text = "Stop playback when timer ends"
-            setTextColor(getColor(R.color.text_secondary))
-            buttonTintList = ColorStateList.valueOf(getColor(R.color.accent_pulse))
-            isChecked = true
-        }
-        panel.addView(stopWhenDone)
-
         val dialog = BottomSheetDialog(this)
-        panel.setPadding(dp(24), dp(16), dp(24), dp(18))
+        dialog.window?.setBackgroundDrawable(
+            android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
+        )
+        val running = SleepTimerManager.remainingMs.value
+        val endOfSongActive = running == -1L
+        val accent = ambientAccent
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(10), dp(18), dp(14))
+            background = GradientDrawable().apply {
+                val radius = dp(28).toFloat()
+                cornerRadii = floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f)
+                setColor(ambientSurface)
+            }
+        }
+        root.addView(View(this).apply {
+            background = GradientDrawable().apply {
+                cornerRadius = dp(3).toFloat()
+                setColor(0x4DFFFFFF)
+            }
+        }, LinearLayout.LayoutParams(dp(38), dp(4)).apply {
+            gravity = Gravity.CENTER
+            bottomMargin = dp(12)
+        })
+        root.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_moon)
+            ImageViewCompat.setImageTintList(this, ColorStateList.valueOf(Color.WHITE))
+            contentDescription = null
+        }, LinearLayout.LayoutParams(dp(26), dp(26)).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+        })
+        root.addView(TextView(this).apply {
+            text = "Sleep timer"
+            textSize = 23f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(6), 0, dp(16))
+        })
+
+        // ── the two wheels ──────────────────────────────────────────────────────────────────────
+        val wheels = ArrayList<NumberPicker>()
+        val wheelRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        fun wheel(caption: String, max: Int, initial: Int): NumberPicker {
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setBackgroundResource(R.drawable.bg_sheet_card)
+                setPadding(dp(6), dp(4), dp(6), dp(8))
+            }
+            val picker = NumberPicker(this).apply {
+                minValue = 0
+                this.maxValue = max
+                wrapSelectorWheel = true
+                value = initial.coerceIn(0, max)
+                setBackgroundColor(Color.TRANSPARENT)
+                if (android.os.Build.VERSION.SDK_INT >= 29) {
+                    setSelectionDividerHeight(0)
+                }
+            }
+            card.addView(picker, LinearLayout.LayoutParams(
+                dp(96), dp(124)
+            ))
+            wheels.add(picker)
+            card.addView(TextView(this).apply {
+                text = caption
+                textSize = 12f
+                setTextColor(0x99FFFFFF.toInt())
+                gravity = Gravity.CENTER
+            }, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
+            wheelRow.addView(card, LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            ).apply { marginStart = dp(4); marginEnd = dp(4) })
+            return picker
+        }
+        val remainingMin = if (running > 0L) (running / 60_000L).toInt() else 30
+        val hours = wheel("Hour", 23, if (running > 0L) remainingMin / 60 else 0)
+        wheelRow.addView(TextView(this).apply {
+            text = ":"
+            textSize = 26f
+            setTextColor(0x80FFFFFF.toInt())
+            gravity = Gravity.CENTER
+        }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(124)
+        ))
+        val minutes = wheel("Minute", 59, if (running > 0L) remainingMin % 60 else 30)
+        root.addView(wheelRow)
+
+        // ── end of song, as a chip rather than a checkbox ───────────────────────────────────────
+        // The chip is built in two steps because a local function cannot be referenced from a lambda
+        // declared above it, and painting the chip depends on the chip existing.
+        var endOfSong = endOfSongActive
+        val endChip = TextView(this)
+        fun paintEndChip() {
+            endChip.setBackgroundResource(
+                if (endOfSong) R.drawable.bg_sheet_chip_active else R.drawable.bg_sheet_chip
+            )
+            endChip.backgroundTintList =
+                if (endOfSong) ColorStateList.valueOf(accent) else null
+            endChip.setTextColor(if (endOfSong) ambientOnAccent else 0xE6FFFFFF.toInt())
+        }
+        fun dimWheels(dim: Boolean) {
+            wheelRow.alpha = if (dim) 0.35f else 1f
+            // A disabled container does not disable its children, so the wheels themselves are turned
+            // off; otherwise the time keeps scrolling behind a chip that says it is irrelevant.
+            wheels.forEach { it.isEnabled = !dim }
+        }
+        endChip.apply {
+            text = "End of song"
+            textSize = 13.5f
+            gravity = Gravity.CENTER
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setPadding(dp(20), dp(11), dp(20), dp(11))
+            isClickable = true
+            setOnClickListener {
+                endOfSong = !endOfSong
+                paintEndChip()
+                dimWheels(endOfSong)
+            }
+        }
+        root.addView(endChip, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply {
+            gravity = Gravity.CENTER
+            topMargin = dp(14)
+        })
+        paintEndChip()
+        if (endOfSong) dimWheels(true)
+
+        // ── advanced options ────────────────────────────────────────────────────────────────────
+        val advanced = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_sheet_card)
+            setPadding(dp(16), dp(14), dp(16), dp(6))
+        }
+        val advancedBody = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            alpha = 0f
+        }
+        val chevron = ImageView(this).apply {
+            setImageResource(R.drawable.ic_chevron_down)
+            ImageViewCompat.setImageTintList(this, ColorStateList.valueOf(accent))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(0x26FFFFFF)
+            }
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+        }
+        val advancedHead = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            setOnClickListener {
+                val open = advancedBody.visibility != View.VISIBLE
+                chevron.animate().rotation(if (open) 180f else 0f).setDuration(180).start()
+                if (open) {
+                    advancedBody.visibility = View.VISIBLE
+                    advancedBody.alpha = 0f
+                    advancedBody.animate().alpha(1f).setStartDelay(60).setDuration(160).start()
+                } else {
+                    // Collapse only after the fade, otherwise the card snaps shut mid-animation.
+                    advancedBody.animate().alpha(0f).setDuration(140)
+                        .withEndAction { advancedBody.visibility = View.GONE }.start()
+                }
+            }
+            addView(TextView(this@NowPlayingActivity).apply {
+                text = "Advanced options"
+                textSize = 15f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setTextColor(Color.WHITE)
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(chevron)
+        }
+        fun checkRow(label: String, initial: Boolean): CheckBox = CheckBox(this).apply {
+            text = label
+            textSize = 14f
+            setTextColor(0xE6FFFFFF.toInt())
+            isChecked = initial
+            buttonTintList = ColorStateList.valueOf(accent)
+            setPadding(0, dp(10), 0, dp(10))
+            minWidth = 0
+        }
+        val stopWhenDone = checkRow("Stop playback when the timer ends", true)
+        val fadeOut = checkRow("Fade out in the final minute", true)
+        advancedBody.addView(stopWhenDone)
+        advancedBody.addView(View(this).apply {
+            setBackgroundColor(0x14FFFFFF)
+        }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 1
+        ))
+        advancedBody.addView(fadeOut)
+        advanced.addView(advancedHead)
+        advanced.addView(advancedBody)
+        root.addView(advanced, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(14) })
+
+        // ── actions ─────────────────────────────────────────────────────────────────────────────
         val actions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2), dp(18), dp(2), dp(2))
         }
-        fun timerAction(label: String, emphasis: Boolean = false, onClick: () -> Unit) = TextView(this).apply {
+        fun timerAction(label: String, filled: Boolean, onClick: () -> Unit) = TextView(this).apply {
             text = label
             textSize = 14f
             gravity = Gravity.CENTER
             setTypeface(typeface, android.graphics.Typeface.BOLD)
-            setTextColor(ContextCompat.getColor(this@NowPlayingActivity, if (emphasis) R.color.accent_pulse else R.color.text_secondary))
-            isClickable = true
-            isFocusable = true
             setPadding(dp(14), dp(12), dp(14), dp(12))
+            isClickable = true
+            if (filled) {
+                setBackgroundResource(R.drawable.bg_sheet_chip_active)
+                backgroundTintList = ColorStateList.valueOf(accent)
+                setTextColor(ambientOnAccent)
+            } else {
+                setBackgroundResource(R.drawable.bg_sheet_chip)
+                setTextColor(0xCCFFFFFF.toInt())
+            }
             setOnClickListener { onClick() }
         }
-        actions.addView(timerAction("Reset") {
+        actions.addView(timerAction("Reset", false) {
             SleepTimerManager.cancel()
             Toast.makeText(this, "Sleep timer reset", Toast.LENGTH_SHORT).show()
             dialog.dismiss()
-        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        actions.addView(timerAction("Cancel") { dialog.dismiss() }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        actions.addView(timerAction("Start", true) {
-            if (endOfSong.isChecked) {
-                SleepTimerManager.startAtEndOfSong(stopWhenDone.isChecked)
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = dp(6)
+        })
+        actions.addView(timerAction("Cancel", false) { dialog.dismiss() },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(6)
+            })
+        actions.addView(timerAction("OK", true) {
+            val fade = fadeOut.isChecked
+            if (endOfSong) {
+                SleepTimerManager.startAtEndOfSong(stopWhenDone.isChecked, fade)
                 Toast.makeText(this, "Timer will stop after this song", Toast.LENGTH_SHORT).show()
                 dialog.dismiss()
             } else {
-                val total = hours.value * 60 + mins.value
+                val total = hours.value * 60 + minutes.value
                 if (total > 0) {
-                    SleepTimerManager.start(total, stopWhenDone.isChecked)
+                    SleepTimerManager.start(total, stopWhenDone.isChecked, fade)
                     Toast.makeText(this, "Sleep timer set", Toast.LENGTH_SHORT).show()
                     dialog.dismiss()
-                } else Toast.makeText(this, "Choose a timer duration", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this, "Choose a timer duration", Toast.LENGTH_SHORT).show()
+                }
             }
-        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        panel.addView(actions)
-        dialog.setContentView(panel)
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f))
+        root.addView(actions)
+
+        dialog.setContentView(root)
         dialog.show()
     }
 
@@ -1061,117 +1301,239 @@ class NowPlayingActivity : AppCompatActivity() {
         }
 
         val dialog = BottomSheetDialog(this)
+        dialog.window?.setBackgroundDrawable(
+            android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
+        )
+
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(getColor(R.color.surface_dark))
-            setPadding(0, 28, 0, 24)
+            setPadding(0, dp(10), 0, dp(10))
+            background = GradientDrawable().apply {
+                val radius = dp(28).toFloat()
+                cornerRadii = floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f)
+                setColor(ambientSurface)
+            }
         }
-        val header = TextView(this).apply {
-            text = "Up Next ($count • Nonstop)"
+        root.addView(View(this).apply {
+            background = GradientDrawable().apply {
+                cornerRadius = dp(3).toFloat()
+                setColor(0x4DFFFFFF)
+            }
+        }, LinearLayout.LayoutParams(dp(38), dp(4)).apply {
+            gravity = Gravity.CENTER
+            bottomMargin = dp(14)
+        })
+        val heading = TextView(this).apply {
+            text = c.mediaMetadata.albumTitle?.toString()?.takeIf { it.isNotBlank() } ?: "Up next"
+            textSize = 21f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
             setTextColor(Color.WHITE)
-            textSize = 18f
-            setPadding(44, 8, 44, 18)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(dp(20), 0, dp(20), dp(2))
         }
-        root.addView(header)
+        val subheading = TextView(this).apply {
+            textSize = 13f
+            setTextColor(0xB3FFFFFF.toInt())
+            maxLines = 1
+            setPadding(dp(20), 0, dp(20), dp(14))
+        }
+        root.addView(heading)
+        root.addView(subheading)
+
+        // A slot for the refresh action, filled in once the adapter exists: Kotlin will not let a
+        // chip declared above the adapter reach forward to it.
+        var filterMode = 0
+        var redraw: () -> Unit = {}
+        val chips = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(20), 0, dp(20), dp(10))
+        }
+        root.addView(chips)
+        // Pairs the view with the filter it stands for, so painting the selection never has to ask
+        // a helper declared further down the function.
+        val chipViews = ArrayList<Pair<TextView, Int>>()
+        fun paintChips() {
+            chipViews.forEach { (chip, tag) ->
+                val on = tag == filterMode
+                chip.setBackgroundResource(
+                    if (on) R.drawable.bg_sheet_chip_active else R.drawable.bg_sheet_chip
+                )
+                chip.backgroundTintList = if (on) ColorStateList.valueOf(ambientAccent) else null
+                chip.setTextColor(if (on) ambientOnAccent else 0xCCFFFFFF.toInt())
+            }
+        }
+
+        val queueItems = (0 until count).map { c.getMediaItemAt(it) }.toMutableList()
+        val visible = mutableListOf<Int>()
+        var isRequestingMore = false
+
+        fun queueLabel(): String {
+            var totalMs = 0L
+            queueItems.forEach { item ->
+                val fromMeta = item.mediaMetadata.durationMs
+                val fromExtras = item.mediaMetadata.extras?.getLong("durationSec", 0L) ?: 0L
+                totalMs += if (fromMeta > 0L) fromMeta else fromExtras * 1000L
+            }
+            val tracks = "${queueItems.size} track" + if (queueItems.size == 1) "" else "s"
+            return if (totalMs > 0L) "$tracks  -  ${formatTime(totalMs)}" else tracks
+        }
+
+        fun rebuild() {
+            visible.clear()
+            val current = c.currentMediaItemIndex
+            for (i in queueItems.indices) {
+                val keep = when (filterMode) {
+                    1 -> i > current
+                    2 -> i < current
+                    else -> true
+                }
+                if (keep) visible.add(i)
+            }
+        }
+        rebuild()
 
         val lm = LinearLayoutManager(this@NowPlayingActivity)
         val rv = RecyclerView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                (resources.displayMetrics.heightPixels * 0.58f).toInt()
+                (resources.displayMetrics.heightPixels * 0.52f).toInt()
             )
             layoutManager = lm
+            clipToPadding = false
+            setPadding(dp(8), 0, dp(8), dp(6))
         }
-
         val loadingFooter = ProgressBar(this).apply {
             isIndeterminate = true
             visibility = View.GONE
-            setPadding(0, 12, 0, 12)
+            setPadding(0, dp(10), 0, dp(10))
         }
 
-        val queueItems = (0 until c.mediaItemCount).map { c.getMediaItemAt(it) }.toMutableList()
-        var highlightedIndex = c.currentMediaItemIndex
-        var isRequestingMore = false
-
         val adapter = object : RecyclerView.Adapter<QueueVH>() {
-            override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): QueueVH {
-                val view = LayoutInflater.from(parent.context).inflate(R.layout.item_queue_song, parent, false)
-                return QueueVH(view)
-            }
+            override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): QueueVH =
+                QueueVH(
+                    LayoutInflater.from(parent.context)
+                        .inflate(R.layout.item_queue_song, parent, false)
+                )
 
             override fun onBindViewHolder(holder: QueueVH, position: Int) {
-                val item = queueItems[position]
-                val isCurrent = position == c.currentMediaItemIndex
+                val idx = visible[position]
+                val item = queueItems[idx]
+                val isCurrent = idx == c.currentMediaItemIndex
                 holder.itemView.setBackgroundResource(
-                    if (isCurrent) R.drawable.bg_queue_current else android.R.drawable.list_selector_background
+                    if (isCurrent) R.drawable.bg_queue_current else R.drawable.bg_queue_row
                 )
                 holder.tvCurrentBadge.visibility = if (isCurrent) View.VISIBLE else View.GONE
+                holder.tvCurrentBadge.setTextColor(ambientAccent)
                 holder.tvTitle.text = item.mediaMetadata.title ?: ""
-                holder.tvTitle.setTextColor(
-                    if (isCurrent) getColor(R.color.accent_pulse) else getColor(R.color.text_primary)
-                )
+                holder.tvTitle.setTextColor(if (isCurrent) ambientAccent else Color.WHITE)
                 holder.tvArtist.text = item.mediaMetadata.artist ?: ""
+                val duration = item.mediaMetadata.durationMs.let {
+                    if (it > 0L) it
+                    else (item.mediaMetadata.extras?.getLong("durationSec", 0L) ?: 0L) * 1000L
+                }
+                holder.tvQueueDuration.text = if (duration > 0L) "  -  ${formatTime(duration)}" else ""
+                holder.btnRemove.contentDescription =
+                    if (isCurrent) "Playing now" else "Options for this track"
                 val vid = SongItem.extractVideoId(item.mediaId)
                 val thumbUrl = item.mediaMetadata.artworkUri?.toString()?.takeIf { it.isNotBlank() }
                     ?: if (vid.length == 11) "https://i.ytimg.com/vi/$vid/hqdefault.jpg" else null
-                holder.btnRemove.visibility = if (isCurrent) View.INVISIBLE else View.VISIBLE
                 holder.ivThumb.load(thumbUrl) {
                     size(120, 120)
                     crossfade(false)
-                    transformations(RoundedCornersTransformation(10f))
+                    transformations(RoundedCornersTransformation(12f))
                     placeholder(R.drawable.bg_rounded)
                     error(R.drawable.bg_rounded)
                 }
                 holder.itemView.setOnClickListener {
-                    val idx = holder.bindingAdapterPosition
-                    if (idx in 0 until c.mediaItemCount) {
-                        val oldIdx = c.currentMediaItemIndex
-                        c.seekTo(idx, 0L)
+                    val pos = holder.bindingAdapterPosition
+                    if (pos in visible.indices) {
+                        c.seekTo(visible[pos], 0L)
                         c.play()
-                        if (oldIdx in queueItems.indices) notifyItemChanged(oldIdx)
-                        notifyItemChanged(idx)
+                        redraw()
                     }
                 }
-                holder.btnRemove.setOnClickListener {
-                    val idx = holder.bindingAdapterPosition
-                    if (idx in 0 until c.mediaItemCount && c.mediaItemCount > 1) {
-                        c.removeMediaItem(idx)
-                        queueItems.removeAt(idx)
-                        header.text = "Up Next (${queueItems.size} • Nonstop)"
-                        notifyItemRemoved(idx)
+                holder.btnRemove.setOnClickListener { anchor ->
+                    val pos = holder.bindingAdapterPosition
+                    if (pos !in visible.indices) return@setOnClickListener
+                    val target = visible[pos]
+                    val menu = android.widget.PopupMenu(this@NowPlayingActivity, anchor)
+                    if (target != c.currentMediaItemIndex) {
+                        menu.menu.add("Play now").setOnMenuItemClickListener {
+                            c.seekTo(target, 0L)
+                            c.play()
+                            redraw()
+                            true
+                        }
                     }
+                    if (c.mediaItemCount > 1) {
+                        menu.menu.add("Remove from queue").setOnMenuItemClickListener {
+                            c.removeMediaItem(target)
+                            queueItems.removeAt(target)
+                            redraw()
+                            subheading.text = queueLabel()
+                            true
+                        }
+                    }
+                    menu.show()
                 }
             }
 
-            override fun getItemCount(): Int = queueItems.size
+            override fun getItemCount(): Int = visible.size
+        }
+        redraw = {
+            rebuild()
+            adapter.notifyDataSetChanged()
         }
 
-        fun syncQueueFromPlayer() {
-            val newCount = c.mediaItemCount
-            if (newCount > queueItems.size) {
-                val oldSize = queueItems.size
-                for (i in oldSize until newCount) {
-                    queueItems.add(c.getMediaItemAt(i))
+        listOf("All", "Up next", "Played").forEachIndexed { tag, label ->
+            val chip = TextView(this).apply {
+                text = label
+                textSize = 13f
+                gravity = Gravity.CENTER
+                maxLines = 1
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setPadding(dp(16), dp(9), dp(16), dp(9))
+                isClickable = true
+                setBackgroundResource(R.drawable.bg_sheet_chip)
+                setOnClickListener {
+                    if (filterMode != tag) {
+                        filterMode = tag
+                        paintChips()
+                        redraw()
+                        rv.scrollToPosition(
+                            if (tag == 0) visible.indexOf(c.currentMediaItemIndex).coerceAtLeast(0)
+                            else 0
+                        )
+                    }
                 }
-                adapter.notifyItemRangeInserted(oldSize, newCount - oldSize)
-                header.text = "Up Next ($newCount • Nonstop)"
-                isRequestingMore = false
-                loadingFooter.visibility = View.GONE
             }
+            chipViews.add(chip to tag)
+            chips.addView(chip, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(8) })
         }
+
 
         val queueTimelineListener = object : Player.Listener {
-            override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
-                syncQueueFromPlayer()
+            override fun onTimelineChanged(
+                timeline: androidx.media3.common.Timeline,
+                reason: Int
+            ) {
+                val newCount = c.mediaItemCount
+                if (newCount > queueItems.size) {
+                    for (i in queueItems.size until newCount) queueItems.add(c.getMediaItemAt(i))
+                    redraw()
+                    subheading.text = queueLabel()
+                    isRequestingMore = false
+                    loadingFooter.visibility = View.GONE
+                }
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                val previous = highlightedIndex
-                highlightedIndex = c.currentMediaItemIndex
-                if (previous in queueItems.indices) adapter.notifyItemChanged(previous)
-                if (highlightedIndex in queueItems.indices && highlightedIndex != previous) {
-                    adapter.notifyItemChanged(highlightedIndex)
-                }
+                redraw()
+                val at = visible.indexOf(c.currentMediaItemIndex)
+                if (at >= 0) rv.scrollToPosition(at)
             }
         }
         c.addListener(queueTimelineListener)
@@ -1185,7 +1547,7 @@ class NowPlayingActivity : AppCompatActivity() {
                     isRequestingMore = true
                     loadingFooter.visibility = View.VISIBLE
                     c.sendCustomCommand(PlaybackService.CMD_LOAD_MORE_QUEUE, Bundle.EMPTY)
-                    // Safety reset in case network is offline so user can retry scroll
+                    // Safety reset in case the network is offline, so scrolling can retry.
                     lifecycleScope.launch {
                         delay(6_000L)
                         if (isRequestingMore) {
@@ -1197,23 +1559,86 @@ class NowPlayingActivity : AppCompatActivity() {
             }
         })
 
-        dialog.setOnDismissListener {
-            c.removeListener(queueTimelineListener)
-        }
-
+        subheading.text = queueLabel()
+        paintChips()
         rv.adapter = adapter
-        rv.scrollToPosition(c.currentMediaItemIndex.coerceAtLeast(0))
         root.addView(rv)
         root.addView(loadingFooter)
+
+        // ── bottom dock: the three toggles that matter here, plus a way to put the sheet away ────
+        val dock = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundResource(R.drawable.bg_sheet_mini_dock)
+            setPadding(dp(10), dp(7), dp(10), dp(7))
+        }
+        fun dockButton(icon: Int, description: String, active: Boolean, onClick: () -> Unit) =
+            ImageView(this).apply {
+                setImageResource(icon)
+                contentDescription = description
+                isClickable = true
+                setPadding(dp(11), dp(11), dp(11), dp(11))
+                if (active) {
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(ambientAccent)
+                    }
+                    ImageViewCompat.setImageTintList(this, ColorStateList.valueOf(ambientOnAccent))
+                } else {
+                    ImageViewCompat.setImageTintList(this, ColorStateList.valueOf(0xCCFFFFFF.toInt()))
+                }
+                setOnClickListener { onClick() }
+            }
+        dock.addView(dockButton(R.drawable.ic_timer, "Sleep timer", SleepTimerManager.isActive) {
+            dialog.dismiss()
+            showSleepTimerDialog()
+        })
+        dock.addView(dockButton(R.drawable.ic_shuffle, "Shuffle", c.shuffleModeEnabled) {
+            c.shuffleModeEnabled = !c.shuffleModeEnabled
+            Toast.makeText(
+                this, if (c.shuffleModeEnabled) "Shuffle: On" else "Shuffle: Off", Toast.LENGTH_SHORT
+            ).show()
+            dialog.dismiss()
+        })
+        dock.addView(
+            dockButton(
+                if (c.repeatMode == Player.REPEAT_MODE_ONE) R.drawable.ic_repeat_one
+                else R.drawable.ic_repeat,
+                "Repeat",
+                c.repeatMode != Player.REPEAT_MODE_OFF
+            ) {
+                val next = when (c.repeatMode) {
+                    Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+                    Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                    else -> Player.REPEAT_MODE_OFF
+                }
+                c.repeatMode = next
+                Toast.makeText(
+                    this,
+                    when (next) {
+                        Player.REPEAT_MODE_ALL -> "Repeat: All"
+                        Player.REPEAT_MODE_ONE -> "Repeat: One"
+                        else -> "Repeat: Off"
+                    },
+                    Toast.LENGTH_SHORT
+                ).show()
+                dialog.dismiss()
+            }
+        )
+        dock.addView(dockButton(R.drawable.ic_chevron_down, "Close", false) { dialog.dismiss() })
+        root.addView(dock, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply {
+            gravity = Gravity.CENTER
+            topMargin = dp(10)
+        })
+
+        dialog.setOnDismissListener { c.removeListener(queueTimelineListener) }
+        rv.scrollToPosition(
+            if (filterMode == 0) visible.indexOf(c.currentMediaItemIndex).coerceAtLeast(0) else 0
+        )
         dialog.setContentView(root)
         dialog.show()
-
-        // If queue is short on open, proactively load more nonstop songs right away
-        if (count <= 15) {
-            isRequestingMore = true
-            loadingFooter.visibility = View.VISIBLE
-            c.sendCustomCommand(PlaybackService.CMD_LOAD_MORE_QUEUE, Bundle.EMPTY)
-        }
     }
 
     private fun showLyricsBottomSheet() {
@@ -1322,6 +1747,7 @@ class NowPlayingActivity : AppCompatActivity() {
         val tvCurrentBadge: TextView = itemView.findViewById(R.id.tvQueueCurrentBadge)
         val tvTitle: TextView = itemView.findViewById(R.id.tvQueueTitle)
         val tvArtist: TextView = itemView.findViewById(R.id.tvQueueArtist)
+        val tvQueueDuration: TextView = itemView.findViewById(R.id.tvQueueDuration)
         val btnRemove: ImageButton = itemView.findViewById(R.id.btnQueueRemove)
     }
 }

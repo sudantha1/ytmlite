@@ -67,6 +67,7 @@ class PlaybackService : MediaSessionService() {
     private var stallWatchdogJob: Job? = null
     private var watchtimeJob: Job? = null
     private var persistenceJob: Job? = null
+    private var sleepFadeJob: Job? = null
     private var reportedStartVideoId: String? = null
 
     /** True only while the persisted queue is being replayed into a cold player. */
@@ -155,6 +156,18 @@ class PlaybackService : MediaSessionService() {
 
         SleepTimerManager.bindPauseAction {
             player.pause()
+        }
+
+        // The optional fade. remainingMs moves whenever a timer is armed, ticks while it counts down
+        // and lands on 0 when it is cancelled or fires, which makes it a cheap signal for whether a
+        // volume ramp should be running; the ramp itself reads the player, so it can serve both the
+        // timed mode and end-of-song. When nothing is fading the player is handed back full volume —
+        // leaving it at a ramped level would silently quiet everything the user plays next.
+        serviceScope.launch {
+            SleepTimerManager.remainingMs.collect {
+                updateSleepFade()
+                if (!SleepTimerManager.isActive) restoreVolumeAfterFade()
+            }
         }
 
         // Catch silent hardware offload sink/codec failures on MIUI/HyperOS/ColorOS/etc.
@@ -840,6 +853,45 @@ class PlaybackService : MediaSessionService() {
                 withContext(Dispatchers.Main) {
                     if (player.isPlaying) persistPlaybackState(full = false)
                 }
+            }
+        }
+    }
+
+    /**
+     * Starts or stops the sleep timer's volume ramp. Tick rate is 200 ms because a fade over a minute
+     * needs enough steps to sound like a slide; at one step per second it is a staircase, and a
+     * staircase under a quiet vocal is what people hear as a wobble.
+     */
+    private fun updateSleepFade() {
+        val shouldRun = SleepTimerManager.isActive && SleepTimerManager.fadeLastMinute
+        if (!shouldRun) {
+            sleepFadeJob?.cancel()
+            sleepFadeJob = null
+            return
+        }
+        if (sleepFadeJob?.isActive == true) return
+        sleepFadeJob = serviceScope.launch {
+            while (isActive) {
+                withContext(Dispatchers.Main) {
+                    val position = runCatching { player.currentPosition }.getOrDefault(0L)
+                    val duration = runCatching { player.duration }.getOrDefault(-1L)
+                    val wanted = SleepTimerManager.onPlaybackTick(
+                        position, if (duration > 0L) duration else 0L
+                    )
+                    if (kotlin.math.abs(player.volume - wanted) > 0.004f) player.volume = wanted
+                }
+                delay(200L)
+            }
+        }
+    }
+
+    /** Puts the volume back where the user left it once a fade is over, cancelled or not. */
+    private fun restoreVolumeAfterFade() {
+        sleepFadeJob?.cancel()
+        sleepFadeJob = null
+        serviceScope.launch {
+            withContext(Dispatchers.Main) {
+                if (player.volume != 1f) player.volume = 1f
             }
         }
     }

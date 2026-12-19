@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The big play/pause capsule. Solid fill, tinted at runtime with the artwork accent. -->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="#40121914">
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="@color/player_pill" />
+            <corners android:radius="31dp" />
+        </shape>
+    </item>
+</ripple>
