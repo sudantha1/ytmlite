@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The wheel cards. Sampled off the reference these are pure black (#000000) on a #1A211A sheet with a
+  ~16dp corner, which is what makes the dimmed neighbour digits look like a wheel cut into the card.
+-->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="#FF000000" />
+    <corners android:radius="16dp" />
+</shape>

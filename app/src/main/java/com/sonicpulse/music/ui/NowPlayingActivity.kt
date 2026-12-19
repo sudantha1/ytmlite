@@ -2,6 +2,7 @@ package com.sonicpulse.music.ui
 
 import android.content.ComponentName
 import android.content.Intent
+import android.view.ContextThemeWrapper
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.BitmapDrawable
@@ -381,16 +382,16 @@ class NowPlayingActivity : AppCompatActivity() {
      */
     private fun paintToggle(container: View, icon: ImageView, active: Boolean) {
         if (active) {
-            container.setBackgroundResource(R.drawable.bg_player_circle_active)
+            container.setBackgroundResource(R.drawable.bg_player_tile_active)
             container.backgroundTintList = ColorStateList.valueOf(ambientAccent)
             ImageViewCompat.setImageTintList(icon, ColorStateList.valueOf(ambientOnAccent))
         } else {
-            container.setBackgroundResource(R.drawable.bg_player_circle)
+            // The reference does not grey these out: an off toggle keeps a translucent tile and the
+            // icon stays in the accent, only dimmer. Grey glyphs on a white tile read as disabled
+            // rather than as off, and shuffle/repeat/sleep are never disabled.
+            container.setBackgroundResource(R.drawable.bg_player_tile)
             container.backgroundTintList = null
-            ImageViewCompat.setImageTintList(
-                icon,
-                ColorStateList.valueOf(ContextCompat.getColor(this, R.color.text_secondary))
-            )
+            ImageViewCompat.setImageTintList(icon, ColorStateList.valueOf(ambientAccent))
         }
     }
 
@@ -404,7 +405,7 @@ class NowPlayingActivity : AppCompatActivity() {
         tvSleepBadge.setTextColor(accent)
         updateShuffleUi(mediaController?.shuffleModeEnabled == true)
         mediaController?.let { updateRepeatUi(it.repeatMode) }
-        if (SleepTimerManager.isActive) paintToggle(actionSleepTimer, ivSleepTimer, true)
+        paintToggle(actionSleepTimer, ivSleepTimer, SleepTimerManager.isActive)
     }
 
     private fun animateArtworkState(isPlaying: Boolean) {
@@ -461,7 +462,7 @@ class NowPlayingActivity : AppCompatActivity() {
             size(540, 540)
             allowHardware(false) // Required for Palette extraction
             crossfade(220)
-            transformations(RoundedCornersTransformation(34f))
+            transformations(RoundedCornersTransformation(dp(16).toFloat()))
             placeholder(R.drawable.bg_rounded)
             error(R.drawable.bg_rounded)
             target(
@@ -1021,13 +1022,16 @@ class NowPlayingActivity : AppCompatActivity() {
     }
 
     /**
-     * Sleep timer, built the way the reference does it: a moon, the title, two wheels for hour and
-     * minute, an "End of song" chip that stands in for the wheels, and an Advanced options row that
-     * folds out the two behaviours worth choosing — whether playback actually stops when the timer
-     * ends, and whether the last minute slides to silence instead of being cut off mid-word.
+     * Sleep timer, built to the reference sheet: moon, title, two black wheel cards with the captions
+     * under them, an "End of song" chip, then "Advanced options" as its own card that folds out two
+     * more cards, and Reset / Cancel / OK along the bottom.
      *
-     * It opens pre-filled from whatever is already running, so re-opening it shows the remaining time
-     * rather than an arbitrary default.
+     * Colours are measured from the screenshot rather than guessed: the sheet is the artwork-darkened
+     * surface, the cards inside it are pure black, and the chip/chevron fill is the accent at about
+     * 18%. Everything accent-coloured comes from the artwork so a pink cover gives a pink sheet.
+     *
+     * It opens pre-filled from whatever is already running, so re-opening shows the time that is left
+     * instead of an arbitrary default.
      */
     private fun showSleepTimerDialog() {
         val dialog = BottomSheetDialog(this)
@@ -1037,10 +1041,11 @@ class NowPlayingActivity : AppCompatActivity() {
         val running = SleepTimerManager.remainingMs.value
         val endOfSongActive = running == -1L
         val accent = ambientAccent
+        val chipFill = ColorUtils.setAlphaComponent(accent, 46)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(10), dp(18), dp(14))
+            setPadding(dp(20), dp(12), dp(20), dp(16))
             background = GradientDrawable().apply {
                 val radius = dp(28).toFloat()
                 cornerRadii = floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f)
@@ -1054,22 +1059,22 @@ class NowPlayingActivity : AppCompatActivity() {
             }
         }, LinearLayout.LayoutParams(dp(38), dp(4)).apply {
             gravity = Gravity.CENTER
-            bottomMargin = dp(12)
+            bottomMargin = dp(10)
         })
         root.addView(ImageView(this).apply {
             setImageResource(R.drawable.ic_moon)
-            ImageViewCompat.setImageTintList(this, ColorStateList.valueOf(Color.WHITE))
+            ImageViewCompat.setImageTintList(this, ColorStateList.valueOf(accent))
             contentDescription = null
-        }, LinearLayout.LayoutParams(dp(26), dp(26)).apply {
-            gravity = Gravity.CENTER_HORIZONTAL
+        }, LinearLayout.LayoutParams(dp(28), dp(28)).apply {
+            gravity = Gravity.CENTER
         })
         root.addView(TextView(this).apply {
             text = "Sleep timer"
-            textSize = 23f
+            textSize = 25f
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            setPadding(0, dp(6), 0, dp(16))
+            setPadding(0, dp(6), 0, dp(18))
         })
 
         // ── the two wheels ──────────────────────────────────────────────────────────────────────
@@ -1077,15 +1082,22 @@ class NowPlayingActivity : AppCompatActivity() {
         val wheelRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
+            clipChildren = false
         }
         fun wheel(caption: String, max: Int, initial: Int): NumberPicker {
-            val card = LinearLayout(this).apply {
+            val column = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                setBackgroundResource(R.drawable.bg_sheet_card)
-                setPadding(dp(6), dp(4), dp(6), dp(8))
+                clipChildren = false
             }
-            val picker = NumberPicker(this).apply {
+            val card = LinearLayout(this).apply {
+                gravity = Gravity.CENTER
+                clipChildren = false
+                setBackgroundResource(R.drawable.bg_sheet_wheel)
+            }
+            // A private styleable, so the wheel's digit colour cannot be set on the view: it is read
+            // from the theme at construction, hence the wrapper.
+            val picker = NumberPicker(ContextThemeWrapper(this, R.style.PlayerWheelTheme)).apply {
                 minValue = 0
                 this.maxValue = max
                 wrapSelectorWheel = true
@@ -1094,63 +1106,70 @@ class NowPlayingActivity : AppCompatActivity() {
                 if (android.os.Build.VERSION.SDK_INT >= 29) {
                     setSelectionDividerHeight(0)
                 }
+                // The reference's centre digit is far larger than the platform wheel paints, and the
+                // text size of a NumberPicker is not reachable from app code. Scaling the view grows
+                // the whole wheel — digits and the dimmed neighbours together — which is what the
+                // screenshot actually shows, without fighting a private styleable.
+                scaleX = 1.32f
+                scaleY = 1.32f
             }
-            card.addView(picker, LinearLayout.LayoutParams(
-                dp(96), dp(124)
-            ))
             wheels.add(picker)
-            card.addView(TextView(this).apply {
+            card.addView(picker, LinearLayout.LayoutParams(dp(84), dp(84)))
+            column.addView(card, LinearLayout.LayoutParams(dp(112), dp(112)))
+            column.addView(TextView(this).apply {
                 text = caption
-                textSize = 12f
-                setTextColor(0x99FFFFFF.toInt())
+                textSize = 13f
+                setTextColor(0xB3FFFFFF.toInt())
                 gravity = Gravity.CENTER
+                setPadding(0, dp(6), 0, 0)
             }, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ))
-            wheelRow.addView(card, LinearLayout.LayoutParams(
+            wheelRow.addView(column, LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
             ).apply { marginStart = dp(4); marginEnd = dp(4) })
             return picker
         }
-        val remainingMin = if (running > 0L) (running / 60_000L).toInt() else 30
+        val remainingMin = if (running > 0L) (running / 60_000L).toInt() else 15
         val hours = wheel("Hour", 23, if (running > 0L) remainingMin / 60 else 0)
         wheelRow.addView(TextView(this).apply {
             text = ":"
-            textSize = 26f
-            setTextColor(0x80FFFFFF.toInt())
+            textSize = 34f
+            setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
+            // The colon sits on the card, not on the caption row beneath it.
+            setPadding(0, 0, 0, dp(22))
         }, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, dp(124)
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(112)
         ))
-        val minutes = wheel("Minute", 59, if (running > 0L) remainingMin % 60 else 30)
+        val minutes = wheel("Minute", 59, if (running > 0L) remainingMin % 60 else 15)
         root.addView(wheelRow)
 
         // ── end of song, as a chip rather than a checkbox ───────────────────────────────────────
-        // The chip is built in two steps because a local function cannot be referenced from a lambda
-        // declared above it, and painting the chip depends on the chip existing.
+        // Built in two steps: a local function cannot be referenced from a lambda declared above it,
+        // and painting the chip needs the chip to exist.
         var endOfSong = endOfSongActive
         val endChip = TextView(this)
         fun paintEndChip() {
-            endChip.setBackgroundResource(
-                if (endOfSong) R.drawable.bg_sheet_chip_active else R.drawable.bg_sheet_chip
-            )
-            endChip.backgroundTintList =
-                if (endOfSong) ColorStateList.valueOf(accent) else null
-            endChip.setTextColor(if (endOfSong) ambientOnAccent else 0xE6FFFFFF.toInt())
+            endChip.setBackgroundColor(if (endOfSong) accent else chipFill)
+            endChip.setTextColor(if (endOfSong) ambientOnAccent else Color.WHITE)
         }
         fun dimWheels(dim: Boolean) {
-            wheelRow.alpha = if (dim) 0.35f else 1f
-            // A disabled container does not disable its children, so the wheels themselves are turned
-            // off; otherwise the time keeps scrolling behind a chip that says it is irrelevant.
+            wheelRow.alpha = if (dim) 0.4f else 1f
+            // Disabling the container does not disable its children, so the wheels themselves are
+            // turned off; otherwise the time keeps scrolling behind a chip that says it is moot.
             wheels.forEach { it.isEnabled = !dim }
         }
         endChip.apply {
             text = "End of song"
-            textSize = 13.5f
+            textSize = 14f
             gravity = Gravity.CENTER
             setTypeface(typeface, android.graphics.Typeface.BOLD)
-            setPadding(dp(20), dp(11), dp(20), dp(11))
+            setPadding(dp(24), dp(12), dp(24), dp(12))
             isClickable = true
+            background = GradientDrawable().apply {
+                cornerRadius = dp(100).toFloat()
+            }
             setOnClickListener {
                 endOfSong = !endOfSong
                 paintEndChip()
@@ -1161,34 +1180,61 @@ class NowPlayingActivity : AppCompatActivity() {
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply {
             gravity = Gravity.CENTER
-            topMargin = dp(14)
+            topMargin = dp(16)
         })
         paintEndChip()
         if (endOfSong) dimWheels(true)
 
-        // ── advanced options ────────────────────────────────────────────────────────────────────
-        val advanced = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundResource(R.drawable.bg_sheet_card)
-            setPadding(dp(16), dp(14), dp(16), dp(6))
-        }
+        // ── advanced options: a header card that folds out two more cards ────────────────────────
         val advancedBody = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
             alpha = 0f
         }
+        fun advancedCard(): LinearLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundResource(R.drawable.bg_sheet_wheel)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+        }
+        fun checkRow(label: String, initial: Boolean): CheckBox = CheckBox(this).apply {
+            text = label
+            textSize = 15f
+            setTextColor(Color.WHITE)
+            isChecked = initial
+            buttonTintList = ColorStateList.valueOf(accent)
+        }
+        val stopWhenDone = checkRow("Stop timer at end of current song when timer ends", true)
+        val fadeOut = checkRow("Fade out in final minute", true)
+        advancedBody.addView(advancedCard().apply {
+            addView(stopWhenDone, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
+        }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(10) })
+        advancedBody.addView(advancedCard().apply {
+            addView(fadeOut, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
+        }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(10) })
+
         val chevron = ImageView(this).apply {
             setImageResource(R.drawable.ic_chevron_down)
             ImageViewCompat.setImageTintList(this, ColorStateList.valueOf(accent))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(0x26FFFFFF)
+                setColor(chipFill)
             }
-            setPadding(dp(8), dp(8), dp(8), dp(8))
+            setPadding(dp(9), dp(9), dp(9), dp(9))
         }
         val advancedHead = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setBackgroundResource(R.drawable.bg_sheet_wheel)
+            setPadding(dp(16), dp(16), dp(14), dp(16))
             isClickable = true
             setOnClickListener {
                 val open = advancedBody.visibility != View.VISIBLE
@@ -1198,63 +1244,48 @@ class NowPlayingActivity : AppCompatActivity() {
                     advancedBody.alpha = 0f
                     advancedBody.animate().alpha(1f).setStartDelay(60).setDuration(160).start()
                 } else {
-                    // Collapse only after the fade, otherwise the card snaps shut mid-animation.
+                    // Collapse only after the fade, otherwise the cards snap shut mid-animation.
                     advancedBody.animate().alpha(0f).setDuration(140)
                         .withEndAction { advancedBody.visibility = View.GONE }.start()
                 }
             }
             addView(TextView(this@NowPlayingActivity).apply {
                 text = "Advanced options"
-                textSize = 15f
+                textSize = 16f
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
                 setTextColor(Color.WHITE)
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             addView(chevron)
         }
-        fun checkRow(label: String, initial: Boolean): CheckBox = CheckBox(this).apply {
-            text = label
-            textSize = 14f
-            setTextColor(0xE6FFFFFF.toInt())
-            isChecked = initial
-            buttonTintList = ColorStateList.valueOf(accent)
-            setPadding(0, dp(10), 0, dp(10))
-            minWidth = 0
-        }
-        val stopWhenDone = checkRow("Stop playback when the timer ends", true)
-        val fadeOut = checkRow("Fade out in the final minute", true)
-        advancedBody.addView(stopWhenDone)
-        advancedBody.addView(View(this).apply {
-            setBackgroundColor(0x14FFFFFF)
-        }, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, 1
-        ))
-        advancedBody.addView(fadeOut)
-        advanced.addView(advancedHead)
-        advanced.addView(advancedBody)
-        root.addView(advanced, LinearLayout.LayoutParams(
+        root.addView(advancedHead, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(14) })
+        ).apply { topMargin = dp(18) })
+        root.addView(advancedBody, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
 
         // ── actions ─────────────────────────────────────────────────────────────────────────────
         val actions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(2), dp(18), dp(2), dp(2))
+            setPadding(dp(2), dp(20), dp(2), dp(2))
         }
         fun timerAction(label: String, filled: Boolean, onClick: () -> Unit) = TextView(this).apply {
             text = label
-            textSize = 14f
+            textSize = 15f
             gravity = Gravity.CENTER
             setTypeface(typeface, android.graphics.Typeface.BOLD)
-            setPadding(dp(14), dp(12), dp(14), dp(12))
+            setPadding(dp(22), dp(12), dp(22), dp(12))
             isClickable = true
             if (filled) {
-                setBackgroundResource(R.drawable.bg_sheet_chip_active)
-                backgroundTintList = ColorStateList.valueOf(accent)
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(100).toFloat()
+                    setColor(accent)
+                }
                 setTextColor(ambientOnAccent)
             } else {
-                setBackgroundResource(R.drawable.bg_sheet_chip)
-                setTextColor(0xCCFFFFFF.toInt())
+                setBackgroundResource(R.drawable.bg_sheet_outline)
+                setTextColor(Color.WHITE)
             }
             setOnClickListener { onClick() }
         }
@@ -1262,13 +1293,14 @@ class NowPlayingActivity : AppCompatActivity() {
             SleepTimerManager.cancel()
             Toast.makeText(this, "Sleep timer reset", Toast.LENGTH_SHORT).show()
             dialog.dismiss()
-        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginEnd = dp(6)
-        })
+        }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
+        actions.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
         actions.addView(timerAction("Cancel", false) { dialog.dismiss() },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(6)
-            })
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(10) })
         actions.addView(timerAction("OK", true) {
             val fade = fadeOut.isChecked
             if (endOfSong) {
@@ -1285,7 +1317,9 @@ class NowPlayingActivity : AppCompatActivity() {
                     Toast.makeText(this, "Choose a timer duration", Toast.LENGTH_SHORT).show()
                 }
             }
-        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f))
+        }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { marginStart = dp(10) })
         root.addView(actions)
 
         dialog.setContentView(root)

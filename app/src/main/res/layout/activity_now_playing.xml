@@ -140,10 +140,10 @@
 
         <ImageButton
             android:id="@+id/btnShare"
-            android:layout_width="46dp"
-            android:layout_height="46dp"
-            android:layout_marginEnd="6dp"
-            android:background="@drawable/bg_player_circle"
+            android:layout_width="48dp"
+            android:layout_height="42dp"
+            android:layout_marginEnd="5dp"
+            android:background="@drawable/bg_player_tile"
             android:contentDescription="Share"
             android:padding="12dp"
             android:src="@drawable/ic_share"
@@ -151,9 +151,9 @@
 
         <ImageButton
             android:id="@+id/btnNowFavorite"
-            android:layout_width="46dp"
-            android:layout_height="46dp"
-            android:background="@drawable/bg_player_circle"
+            android:layout_width="48dp"
+            android:layout_height="42dp"
+            android:background="@drawable/bg_player_tile"
             android:contentDescription="Favorite"
             android:padding="11dp"
             android:src="@drawable/ic_heart_outline" />
@@ -272,140 +272,113 @@
             app:tint="@color/text_primary" />
     </LinearLayout>
 
-    <!-- The six options, as unlabelled round toggles spread across the width, like the reference. -->
+    <!-- The six options. Measured off the reference, these are not six circles spread edge to edge:
+         five rounded tiles sit side by side as a group on the left and the overflow tile is
+         right-aligned on its own. 44dp tiles, 3dp gaps, 14dp corners. -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:gravity="center_vertical"
         android:orientation="horizontal">
 
-        <FrameLayout
+        <ImageButton
+            android:id="@+id/actionQueue"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:background="@drawable/bg_player_tile"
+            android:contentDescription="Up next"
+            android:padding="11dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_queue"
+            app:tint="@color/text_primary" />
+
+        <LinearLayout
+            android:id="@+id/actionSleepTimer"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:layout_marginStart="3dp"
+            android:background="@drawable/bg_player_tile"
+            android:clickable="true"
+            android:contentDescription="Sleep timer"
+            android:focusable="true"
+            android:gravity="center"
+            android:orientation="vertical">
+
+            <ImageView
+                android:id="@+id/ivSleepTimer"
+                android:layout_width="22dp"
+                android:layout_height="22dp"
+                android:src="@drawable/ic_moon"
+                app:tint="@color/text_primary" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/actionShuffle"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:layout_marginStart="3dp"
+            android:background="@drawable/bg_player_tile"
+            android:clickable="true"
+            android:contentDescription="Shuffle"
+            android:focusable="true"
+            android:gravity="center"
+            android:orientation="vertical">
+
+            <ImageView
+                android:id="@+id/ivShuffle"
+                android:layout_width="22dp"
+                android:layout_height="22dp"
+                android:src="@drawable/ic_shuffle"
+                app:tint="@color/text_primary" />
+        </LinearLayout>
+
+        <ImageButton
+            android:id="@+id/actionLyrics"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:layout_marginStart="3dp"
+            android:background="@drawable/bg_player_tile"
+            android:contentDescription="Lyrics"
+            android:padding="11dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_lyrics"
+            app:tint="@color/text_primary" />
+
+        <LinearLayout
+            android:id="@+id/actionRepeat"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:layout_marginStart="3dp"
+            android:background="@drawable/bg_player_tile"
+            android:clickable="true"
+            android:contentDescription="Repeat"
+            android:focusable="true"
+            android:gravity="center"
+            android:orientation="vertical">
+
+            <ImageView
+                android:id="@+id/ivNowRepeat"
+                android:layout_width="22dp"
+                android:layout_height="22dp"
+                android:src="@drawable/ic_repeat"
+                app:tint="@color/text_primary" />
+        </LinearLayout>
+
+        <Space
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1">
+            android:layout_height="1dp"
+            android:layout_weight="1" />
 
-            <ImageButton
-                android:id="@+id/actionQueue"
-                android:layout_width="46dp"
-                android:layout_height="46dp"
-                android:layout_gravity="center"
-                android:background="@drawable/bg_player_circle"
-                android:contentDescription="Up next"
-                android:padding="12dp"
-                android:src="@drawable/ic_queue"
-                app:tint="@color/text_secondary" />
-        </FrameLayout>
-
-        <FrameLayout
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1">
-
-            <LinearLayout
-                android:id="@+id/actionSleepTimer"
-                android:layout_width="46dp"
-                android:layout_height="46dp"
-                android:layout_gravity="center"
-                android:background="@drawable/bg_player_circle"
-                android:clickable="true"
-                android:contentDescription="Sleep timer"
-                android:focusable="true"
-                android:gravity="center"
-                android:orientation="vertical">
-
-                <ImageView
-                    android:id="@+id/ivSleepTimer"
-                    android:layout_width="21dp"
-                    android:layout_height="21dp"
-                    android:src="@drawable/ic_timer"
-                    app:tint="@color/text_secondary" />
-            </LinearLayout>
-        </FrameLayout>
-
-        <FrameLayout
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1">
-
-            <LinearLayout
-                android:id="@+id/actionShuffle"
-                android:layout_width="46dp"
-                android:layout_height="46dp"
-                android:layout_gravity="center"
-                android:background="@drawable/bg_player_circle"
-                android:clickable="true"
-                android:contentDescription="Shuffle"
-                android:focusable="true"
-                android:gravity="center"
-                android:orientation="vertical">
-
-                <ImageView
-                    android:id="@+id/ivShuffle"
-                    android:layout_width="21dp"
-                    android:layout_height="21dp"
-                    android:src="@drawable/ic_shuffle"
-                    app:tint="@color/text_secondary" />
-            </LinearLayout>
-        </FrameLayout>
-
-        <FrameLayout
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1">
-
-            <ImageButton
-                android:id="@+id/actionLyrics"
-                android:layout_width="46dp"
-                android:layout_height="46dp"
-                android:layout_gravity="center"
-                android:background="@drawable/bg_player_circle"
-                android:contentDescription="Lyrics"
-                android:padding="12dp"
-                android:src="@drawable/ic_lyrics"
-                app:tint="@color/text_secondary" />
-        </FrameLayout>
-
-        <FrameLayout
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1">
-
-            <LinearLayout
-                android:id="@+id/actionRepeat"
-                android:layout_width="46dp"
-                android:layout_height="46dp"
-                android:layout_gravity="center"
-                android:background="@drawable/bg_player_circle"
-                android:clickable="true"
-                android:contentDescription="Repeat"
-                android:focusable="true"
-                android:gravity="center"
-                android:orientation="vertical">
-
-                <ImageView
-                    android:id="@+id/ivNowRepeat"
-                    android:layout_width="21dp"
-                    android:layout_height="21dp"
-                    android:src="@drawable/ic_repeat"
-                    app:tint="@color/text_secondary" />
-            </LinearLayout>
-        </FrameLayout>
-
-        <FrameLayout
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1">
-
-            <ImageButton
-                android:id="@+id/btnNowMore"
-                android:layout_width="46dp"
-                android:layout_height="46dp"
-                android:layout_gravity="center"
-                android:background="@drawable/bg_player_circle"
-                android:contentDescription="More song options"
-                android:padding="13dp"
-                android:src="@drawable/ic_more"
-                app:tint="@color/text_secondary" />
-        </FrameLayout>
-    </LinearLayout>
+        <ImageButton
+            android:id="@+id/btnNowMore"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:background="@drawable/bg_player_tile"
+            android:contentDescription="More song options"
+            android:padding="12dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_more"
+            app:tint="@color/text_primary" />
+</LinearLayout>
 
 </LinearLayout>

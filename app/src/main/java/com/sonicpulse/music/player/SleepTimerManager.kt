@@ -78,7 +78,7 @@ object SleepTimerManager {
     /**
      * Called by the service with the current position and the item's duration. Returns the volume the
      * player should be holding. A duration of 0 means the item has not reported one yet, in which
-     case nothing is faded rather than risk sliding out a track whose length is unknown.
+     * case nothing is faded rather than risk sliding out a track whose length is unknown.
      */
     fun onPlaybackTick(positionMs: Long, durationMs: Long): Float {
         val wanted = when {
