@@ -31,6 +31,7 @@ import com.sonicpulse.music.data.ExploreShelf
 import com.sonicpulse.music.data.HomeSection
 import com.sonicpulse.music.data.SearchResultItem
 import com.sonicpulse.music.data.SongItem
+import com.sonicpulse.music.data.toSongItem
 
 // ---- 1. Material 3 Expressive Chip Adapter (DiffUtil) ----
 
@@ -947,7 +948,7 @@ sealed class ExploreRow {
     data class Header(val title: String) : ExploreRow()
     data class Hero(val card: ExploreCard) : ExploreRow()
     data class Tile(val card: ExploreCard) : ExploreRow()
-    data class Art(val card: ExploreCard) : ExploreRow()
+    data class Art(val card: ExploreCard, val queue: List<SongItem> = emptyList()) : ExploreRow()
 }
 
 /**
@@ -957,7 +958,8 @@ sealed class ExploreRow {
  * categories YouTube publishes.
  */
 class ExploreAdapter(
-    private val onClick: (ExploreCard) -> Unit
+    /** The second argument is every playable card in the same shelf, so a tap can start a queue. */
+    private val onClick: (ExploreCard, List<SongItem>) -> Unit
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
     private var rows: List<ExploreRow> = emptyList()
@@ -970,9 +972,10 @@ class ExploreAdapter(
         shelves.forEach { shelf ->
             if (shelf.cards.isEmpty()) return@forEach
             out.add(ExploreRow.Header(shelf.title))
+            val playable = shelf.cards.mapNotNull { it.toSongItem() }
             shelf.cards.forEach { card ->
                 val asTile = card.kind == ExploreKind.CATEGORY || card.thumbnailUrl.isNullOrBlank()
-                if (asTile) out.add(ExploreRow.Tile(card)) else out.add(ExploreRow.Art(card))
+                if (asTile) out.add(ExploreRow.Tile(card)) else out.add(ExploreRow.Art(card, playable))
             }
         }
         rows = out
@@ -1008,13 +1011,15 @@ class ExploreAdapter(
                 val h = holder as HeroVH
                 h.label.text = row.card.title
                 h.icon.setImageResource(heroIcon(row.card))
-                h.itemView.setOnClickListener { onClick(row.card) }
+                h.itemView.setOnClickListener { onClick(row.card, emptyList()) }
             }
             is ExploreRow.Tile -> {
                 val h = holder as TileVH
                 h.title.text = row.card.title
-                h.root.background = tileBackground(row.card.title, 20f * density)
-                h.root.setOnClickListener { onClick(row.card) }
+                val hash = stableHash(row.card.title)
+                h.root.background = tileBackground(hash, 20f * density)
+                h.art.seed = hash
+                h.root.setOnClickListener { onClick(row.card, emptyList()) }
             }
             is ExploreRow.Art -> {
                 val h = holder as ArtVH
@@ -1038,7 +1043,7 @@ class ExploreAdapter(
                     placeholder(R.drawable.bg_rounded)
                     error(R.drawable.bg_rounded)
                 }
-                h.itemView.setOnClickListener { onClick(card) }
+                h.itemView.setOnClickListener { onClick(card, row.queue) }
             }
         }
     }
@@ -1050,9 +1055,13 @@ class ExploreAdapter(
         else -> R.drawable.ic_music_note
     }
 
-    private fun tileBackground(title: String, radius: Float): GradientDrawable {
+    private fun stableHash(text: String): Int {
         var hash = 0
-        title.lowercase().forEach { hash = (hash * 31 + it.code) and 0x7FFFFFFF }
+        text.lowercase().forEach { hash = (hash * 31 + it.code) and 0x7FFFFFFF }
+        return hash
+    }
+
+    private fun tileBackground(hash: Int, radius: Float): GradientDrawable {
         val hue = (hash % 360).toFloat()
         val top = Color.HSVToColor(floatArrayOf(hue, 0.50f, 0.62f))
         val bottom = Color.HSVToColor(floatArrayOf((hue + 8f) % 360f, 0.58f, 0.46f))
@@ -1074,6 +1083,7 @@ class ExploreAdapter(
     class TileVH(view: View) : RecyclerView.ViewHolder(view) {
         val root: View = view.findViewById(R.id.tileRoot)
         val title: TextView = view.findViewById(R.id.tvExploreTileTitle)
+        val art: ExploreTileArt = view.findViewById(R.id.vExploreTileArt)
     }
 
     class ArtVH(view: View) : RecyclerView.ViewHolder(view) {

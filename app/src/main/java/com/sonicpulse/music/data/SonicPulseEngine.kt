@@ -131,6 +131,19 @@ data class ExploreCard(
 
 data class ExploreShelf(val title: String, val cards: List<ExploreCard>)
 
+/** Video/radio cards on Explore are directly playable, so they convert straight to a queue item. */
+fun ExploreCard.toSongItem(): SongItem? {
+    val id = videoId?.takeIf { it.length == 11 } ?: return null
+    return SongItem(
+        videoId = id,
+        title = title,
+        artist = subtitle,
+        url = "https://music.youtube.com/watch?v=$id",
+        thumbnailUrl = thumbnailUrl,
+        durationSec = 0L
+    )
+}
+
 @Serializable
 data class HomePageData(
     val chips: List<HomeChip>,

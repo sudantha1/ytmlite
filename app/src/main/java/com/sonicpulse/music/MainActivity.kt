@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
@@ -58,6 +59,7 @@ import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import coil.load
 import coil.transform.CircleCropTransformation
 import coil.transform.RoundedCornersTransformation
+import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.common.util.concurrent.ListenableFuture
 import com.metrolist.innertubex.extraction.AudioQuality
@@ -76,6 +78,7 @@ import com.sonicpulse.music.data.SearchFilterType
 import com.sonicpulse.music.data.SearchResultItem
 import com.sonicpulse.music.data.SongItem
 import com.sonicpulse.music.data.SonicPulseEngine
+import com.sonicpulse.music.data.toSongItem
 import com.sonicpulse.music.player.DirectAudioCache
 import com.sonicpulse.music.player.PlaybackService
 import com.sonicpulse.music.ui.AppDialogs
@@ -637,7 +640,7 @@ class MainActivity : AppCompatActivity() {
         libraryAdapter.isGridMode = AccountPrefs.libraryGridView
 
         // Explore: 2 columns, shelf titles spanning both
-        exploreAdapter = ExploreAdapter { card -> onExploreCardClicked(card) }
+        exploreAdapter = ExploreAdapter { card, queue -> onExploreCardClicked(card, queue) }
         val exploreLm = GridLayoutManager(this, 2)
         exploreLm.spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
             override fun getSpanSize(position: Int): Int = exploreAdapter.spanAt(position)
@@ -1592,31 +1595,147 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * Full playlist / album sheet, modelled on the YouTube Music player page: artwork + title +
+     * meta line up top, then Play / Shuffle, then the track list. Both the queue buttons and every
+     * row work, so a playlist found in Explore can be played start-to-finish or from any track.
+     */
     private fun openCollectionSheet(card: BrowseCardItem) {
         val dialog = BottomSheetDialog(this)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(getColor(R.color.surface_dark))
-            setPadding(0, 28, 0, 24)
+            setPadding(dp(20), dp(12), dp(20), dp(20))
         }
-        val header = TextView(this).apply {
-            text = card.title
-            setTextColor(Color.WHITE)
-            textSize = 19f
-            setPadding(44, 6, 44, 16)
+        root.addView(
+            View(this).apply {
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(3).toFloat()
+                    setColor(getColor(R.color.text_muted))
+                }
+            },
+            LinearLayout.LayoutParams(dp(36), dp(4)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                bottomMargin = dp(16)
+            }
+        )
+
+        // ---- Hero ----
+        val metaView = TextView(this).apply {
+            setTextColor(getColor(R.color.text_muted))
+            textSize = 12f
+            letterSpacing = 0.04f
+            setPadding(0, dp(5), 0, 0)
+            visibility = View.GONE
         }
-        root.addView(header)
+        val hero = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val art = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = GradientDrawable().apply {
+                cornerRadius = dp(16).toFloat()
+                setColor(getColor(R.color.surface_elevated))
+            }
+        }
+        if (card.thumbnailUrl.isNullOrBlank()) {
+            art.visibility = View.GONE
+        } else {
+            hero.addView(art, LinearLayout.LayoutParams(dp(92), dp(92)))
+            art.load(card.thumbnailUrl) {
+                size(240, 240)
+                crossfade(false)
+                transformations(RoundedCornersTransformation(16f))
+                placeholder(R.drawable.bg_rounded)
+                error(R.drawable.bg_rounded)
+            }
+        }
+        hero.addView(
+            LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(TextView(this@MainActivity).apply {
+                    text = card.title
+                    setTextColor(getColor(R.color.text_primary))
+                    textSize = 20f
+                    setTypeface(typeface, android.graphics.Typeface.BOLD)
+                    maxLines = 2
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                })
+                addView(TextView(this@MainActivity).apply {
+                    text = card.subtitle.ifBlank { "YouTube Music" }
+                    setTextColor(getColor(R.color.text_secondary))
+                    textSize = 13f
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    setPadding(0, dp(4), 0, 0)
+                })
+                addView(metaView)
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = if (card.thumbnailUrl.isNullOrBlank()) 0 else dp(16)
+            }
+        )
+        root.addView(hero)
+
+        // ---- Actions ----
+        var loadedSongs: List<SongItem> = emptyList()
+        val playAll = TextView(this).apply {
+            text = "Play"
+            setTextColor(getColor(R.color.accent_on_pill))
+            textSize = 14.5f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            gravity = Gravity.CENTER
+            background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_btn_solid)
+            isClickable = true
+            alpha = 0.45f
+            setPadding(dp(26), dp(13), dp(26), dp(13))
+            setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_play, 0, 0, 0)
+            compoundDrawablePadding = dp(6)
+        }
+        val shuffleBtn = ImageView(this).apply {
+            setImageResource(R.drawable.ic_shuffle)
+            ImageViewCompat.setImageTintList(this, ColorStateList.valueOf(getColor(R.color.text_primary)))
+            background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_glass_circle)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            isClickable = true
+            alpha = 0.45f
+        }
+        val closeBtn = ImageView(this).apply {
+            setImageResource(R.drawable.ic_close)
+            ImageViewCompat.setImageTintList(this, ColorStateList.valueOf(getColor(R.color.text_secondary)))
+            background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_glass_circle)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            isClickable = true
+            setOnClickListener { dialog.dismiss() }
+        }
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(playAll, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(
+                shuffleBtn,
+                LinearLayout.LayoutParams(dp(46), dp(46)).apply { marginStart = dp(10) }
+            )
+            addView(
+                closeBtn,
+                LinearLayout.LayoutParams(dp(46), dp(46)).apply { marginStart = dp(10) }
+            )
+        }
+        root.addView(actions, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(16) })
 
         val progress = ProgressBar(this).apply {
             isIndeterminate = true
-            setPadding(0, 32, 0, 32)
+            setPadding(0, dp(26), 0, dp(26))
         }
         root.addView(progress)
 
         val status = TextView(this).apply {
             setTextColor(getColor(R.color.text_secondary))
             textSize = 14f
-            setPadding(44, 24, 44, 24)
+            setPadding(0, dp(14), 0, dp(14))
             visibility = View.GONE
         }
         root.addView(status)
@@ -1624,9 +1743,10 @@ class MainActivity : AppCompatActivity() {
         val rv = RecyclerView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                (resources.displayMetrics.heightPixels * 0.62f).toInt()
-            )
+                (resources.displayMetrics.heightPixels * 0.52f).toInt()
+            ).also { it.topMargin = dp(6) }
             layoutManager = LinearLayoutManager(this@MainActivity)
+            clipToPadding = false
             visibility = View.GONE
         }
         val sheetAdapter = SongAdapter(
@@ -1639,7 +1759,30 @@ class MainActivity : AppCompatActivity() {
         rv.adapter = sheetAdapter
         root.addView(rv)
 
+        fun enableControls(songs: List<SongItem>) {
+            loadedSongs = songs
+            val ready = songs.isNotEmpty()
+            playAll.alpha = if (ready) 1f else 0.45f
+            shuffleBtn.alpha = if (ready) 1f else 0.45f
+        }
+        playAll.setOnClickListener {
+            if (loadedSongs.isNotEmpty()) {
+                playQueue(loadedSongs, 0)
+                dialog.dismiss()
+            }
+        }
+        shuffleBtn.setOnClickListener {
+            if (loadedSongs.isNotEmpty()) {
+                playQueue(loadedSongs.shuffled(), 0)
+                dialog.dismiss()
+            }
+        }
+
         dialog.setContentView(root)
+        runCatching {
+            dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
+            dialog.behavior.skipCollapsed = true
+        }
         dialog.show()
 
         lifecycleScope.launch {
@@ -1660,6 +1803,13 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     rv.visibility = View.VISIBLE
                     sheetAdapter.submitSongs(songs, favoriteUrls)
+                    metaView.text = "${songs.size} songs" + when {
+                        card.isAlbum -> " • Album"
+                        card.isArtist -> " • Artist"
+                        else -> " • Playlist"
+                    }
+                    metaView.visibility = View.VISIBLE
+                    enableControls(songs)
                 }
             }.onFailure { err ->
                 progress.visibility = View.GONE
@@ -1668,6 +1818,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     // ---- ACCOUNT ----
 
@@ -2107,7 +2259,7 @@ class MainActivity : AppCompatActivity() {
         rvExplore.scrollToPosition(0)
     }
 
-    private fun onExploreCardClicked(card: ExploreCard) {
+    private fun onExploreCardClicked(card: ExploreCard, queue: List<SongItem>) {
         when (card.kind) {
             ExploreKind.CATEGORY -> openExploreCategory(card)
             ExploreKind.ALBUM, ExploreKind.PLAYLIST, ExploreKind.ARTIST -> {
@@ -2124,20 +2276,10 @@ class MainActivity : AppCompatActivity() {
                 )
             }
             ExploreKind.VIDEO, ExploreKind.SONG -> {
-                val videoId = card.videoId?.takeIf { it.length == 11 } ?: return
-                playQueue(
-                    listOf(
-                        SongItem(
-                            videoId = videoId,
-                            title = card.title,
-                            artist = card.subtitle,
-                            url = "https://music.youtube.com/watch?v=$videoId",
-                            thumbnailUrl = card.thumbnailUrl,
-                            durationSec = 0L
-                        )
-                    ),
-                    0
-                )
+                val song = card.toSongItem() ?: return
+                // A tap inside a "Songs"/videos shelf queues the whole shelf, like YouTube Music.
+                val index = queue.indexOfFirst { it.videoId == song.videoId }
+                if (queue.size > 1 && index >= 0) playQueue(queue, index) else playQueue(listOf(song), 0)
             }
         }
     }
