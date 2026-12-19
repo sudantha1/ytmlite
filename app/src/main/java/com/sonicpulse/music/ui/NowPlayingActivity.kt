@@ -1552,7 +1552,7 @@ class NowPlayingActivity : AppCompatActivity() {
         val rv = RecyclerView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                (resources.displayMetrics.heightPixels * 0.60f).toInt()
+                (resources.displayMetrics.heightPixels * 0.66f).toInt()
             )
             layoutManager = lm
             clipToPadding = false
@@ -1742,7 +1742,7 @@ class NowPlayingActivity : AppCompatActivity() {
             listFrame,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                (resources.displayMetrics.heightPixels * 0.60f).toInt()
+                (resources.displayMetrics.heightPixels * 0.66f).toInt()
             )
         )
 
