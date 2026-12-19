@@ -14,6 +14,7 @@ import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -893,7 +894,7 @@ class NowPlayingActivity : AppCompatActivity() {
             art.load(thumbnailUrl) {
                 size(96, 96)
                 crossfade(false)
-                transformations(RoundedCornersTransformation(12f))
+                transformations(RoundedCornersTransformation(dp(12).toFloat()))
                 placeholder(icon)
                 error(icon)
             }
@@ -1088,12 +1089,13 @@ class NowPlayingActivity : AppCompatActivity() {
             val column = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                clipChildren = false
             }
             val card = LinearLayout(this).apply {
                 gravity = Gravity.CENTER
-                clipChildren = false
                 setBackgroundResource(R.drawable.bg_sheet_wheel)
+                // Clipping to the card's outline is what cuts the neighbour digits the way the
+                // reference does: the wheel is drawn larger than the card and trimmed by its edges.
+                clipToOutline = true
             }
             // A private styleable, so the wheel's digit colour cannot be set on the view: it is read
             // from the theme at construction, hence the wrapper.
@@ -1110,11 +1112,14 @@ class NowPlayingActivity : AppCompatActivity() {
                 // text size of a NumberPicker is not reachable from app code. Scaling the view grows
                 // the whole wheel — digits and the dimmed neighbours together — which is what the
                 // screenshot actually shows, without fighting a private styleable.
-                scaleX = 1.32f
-                scaleY = 1.32f
+                scaleX = 1.3f
+                scaleY = 1.3f
             }
             wheels.add(picker)
-            card.addView(picker, LinearLayout.LayoutParams(dp(84), dp(84)))
+            card.addView(
+                picker,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(112))
+            )
             column.addView(card, LinearLayout.LayoutParams(dp(112), dp(112)))
             column.addView(TextView(this).apply {
                 text = caption
@@ -1323,7 +1328,30 @@ class NowPlayingActivity : AppCompatActivity() {
         root.addView(actions)
 
         dialog.setContentView(root)
+        expandSheetToFullWidth(dialog)
         dialog.show()
+    }
+
+    /**
+     * Material's bottom sheet takes the width its content asks for, and a view built in code tends to
+     * wrap, which leaves a narrow card floating in the scrim. Both sheets in this screen are meant to
+     * be full-bleed, so the frame is widened and its own background cleared — otherwise the sheet
+     * shows Material's rounded white panel behind the artwork-tinted one.
+     */
+    private fun expandSheetToFullWidth(dialog: BottomSheetDialog) {
+        dialog.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)?.apply {
+            val params = layoutParams
+            if (params != null) {
+                params.width = ViewGroup.LayoutParams.MATCH_PARENT
+                if (params is android.widget.FrameLayout.LayoutParams) {
+                    params.marginStart = 0
+                    params.marginEnd = 0
+                }
+                layoutParams = params
+                requestLayout()
+            }
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+        }
     }
 
     private fun showQueueBottomSheet() {
@@ -1454,18 +1482,27 @@ class NowPlayingActivity : AppCompatActivity() {
                 val idx = visible[position]
                 val item = queueItems[idx]
                 val isCurrent = idx == c.currentMediaItemIndex
+                // The reference paints the playing row as a solid accent capsule with dark ink inside
+                // it, and every other row as a barely-there card whose artist line carries the accent.
                 holder.itemView.setBackgroundResource(
                     if (isCurrent) R.drawable.bg_queue_current else R.drawable.bg_queue_row
                 )
+                holder.itemView.backgroundTintList =
+                    if (isCurrent) ColorStateList.valueOf(ambientAccent) else null
+                val onRow = if (isCurrent) ambientOnAccent else Color.WHITE
+                val onRowMuted = if (isCurrent) ambientOnAccent else ambientAccent
                 holder.tvCurrentBadge.visibility = if (isCurrent) View.VISIBLE else View.GONE
-                holder.tvCurrentBadge.setTextColor(ambientAccent)
+                holder.tvCurrentBadge.setTextColor(onRow)
                 holder.tvTitle.text = item.mediaMetadata.title ?: ""
-                holder.tvTitle.setTextColor(if (isCurrent) ambientAccent else Color.WHITE)
+                holder.tvTitle.setTextColor(onRow)
                 holder.tvArtist.text = item.mediaMetadata.artist ?: ""
+                holder.tvArtist.setTextColor(onRowMuted)
                 val metaMs = item.mediaMetadata.durationMs ?: 0L
                 val duration = if (metaMs > 0L) metaMs
                 else (item.mediaMetadata.extras?.getLong("durationSec", 0L) ?: 0L) * 1000L
                 holder.tvQueueDuration.text = if (duration > 0L) "  -  ${formatTime(duration)}" else ""
+                holder.tvQueueDuration.setTextColor(onRowMuted)
+                ImageViewCompat.setImageTintList(holder.btnRemove, ColorStateList.valueOf(onRow))
                 holder.btnRemove.contentDescription =
                     if (isCurrent) "Playing now" else "Options for this track"
                 val vid = SongItem.extractVideoId(item.mediaId)
@@ -1474,7 +1511,7 @@ class NowPlayingActivity : AppCompatActivity() {
                 holder.ivThumb.load(thumbUrl) {
                     size(120, 120)
                     crossfade(false)
-                    transformations(RoundedCornersTransformation(12f))
+                    transformations(RoundedCornersTransformation(dp(10).toFloat()))
                     placeholder(R.drawable.bg_rounded)
                     error(R.drawable.bg_rounded)
                 }
@@ -1595,8 +1632,28 @@ class NowPlayingActivity : AppCompatActivity() {
         subheading.text = queueLabel()
         paintChips()
         rv.adapter = adapter
-        root.addView(rv)
-        root.addView(loadingFooter)
+        // The reference floats the dock over the bottom of the list instead of parking it underneath,
+        // so the list and its footer go into a frame the dock can sit on top of.
+        val listFrame = FrameLayout(this)
+        listFrame.addView(
+            rv,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        listFrame.addView(
+            loadingFooter,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM
+            )
+        )
+        root.addView(
+            listFrame,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                (resources.displayMetrics.heightPixels * 0.52f).toInt()
+            )
+        )
 
         // ── bottom dock: the three toggles that matter here, plus a way to put the sheet away ────
         val dock = LinearLayout(this).apply {
@@ -1658,13 +1715,33 @@ class NowPlayingActivity : AppCompatActivity() {
                 dialog.dismiss()
             }
         )
-        dock.addView(dockButton(R.drawable.ic_chevron_down, "Close", false) { dialog.dismiss() })
-        root.addView(dock, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply {
-            gravity = Gravity.CENTER
-            topMargin = dp(10)
-        })
+        // Measured: three toggles in one pill (#401135 over a #300928 sheet) and a separate rounded
+        // square for the collapse action, so the destructive-ish control is not crowded by toggles.
+        val collapse = ImageView(this).apply {
+            setImageResource(R.drawable.ic_chevron_down)
+            contentDescription = "Close"
+            isClickable = true
+            ImageViewCompat.setImageTintList(this, ColorStateList.valueOf(ambientOnAccent))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(18).toFloat()
+                setColor(ambientAccent)
+            }
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            setOnClickListener { dialog.dismiss() }
+        }
+        val dockRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(dock)
+            addView(collapse, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(10) })
+        }
+        listFrame.addView(dockRow, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        ).apply { bottomMargin = dp(12) })
+        dockRow.bringToFront()
 
         dialog.setOnDismissListener { c.removeListener(queueTimelineListener) }
         // Posted, because the adapter has just been attached and the RecyclerView has not measured its
@@ -1674,6 +1751,7 @@ class NowPlayingActivity : AppCompatActivity() {
             rv.scrollToPosition(if (at >= 0) at else 0)
         }
         dialog.setContentView(root)
+        expandSheetToFullWidth(dialog)
         dialog.show()
     }
 
@@ -1716,6 +1794,7 @@ class NowPlayingActivity : AppCompatActivity() {
         root.addView(scroll)
 
         dialog.setContentView(root)
+        expandSheetToFullWidth(dialog)
         dialog.show()
 
         lifecycleScope.launch {
