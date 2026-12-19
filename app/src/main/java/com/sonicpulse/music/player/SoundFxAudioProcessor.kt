@@ -648,12 +648,21 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
         // the limiter's window, so the limiter only has to catch transients instead of flattening the
         // curve. Trimming by only half the boost, as this file used to, left the tone between two
         // stools: not loud, not coloured, and still clipping on the way through.
-        var demand = bankPeakDb() * 0.45f
+        val bankPeakDbApplied = bankPeakDb()
+        var demand = bankPeakDbApplied * 0.45f
         if (demand < 0f) demand = 0f
         if (driveAmt > 0f) demand += driveAmt * 2.0f
         if (widthAmt > 0f) demand += widthAmt * 1.2f
         outTrim = if (demand > 0f) 10f.pow(-demand / 20f) else 1f
         if (outTrim < 0.16f) outTrim = 0.16f
+        // Loudness compensation for cut-only curves. A graphic EQ that removes 6 dB of bass simply
+        // gets quieter, and listeners read quieter as weaker; real mastering EQs put the difference
+        // back at the output so the *shape* is what changes. Only applied when nothing is being
+        // boosted, and the limiter still owns the peaks.
+        if (bankPeakDbApplied < 2f && bankMeanDb < 0f) {
+            val makeup = min(4f, -bankMeanDb * 0.6f)
+            outTrim *= 10f.pow(makeup / 20f)
+        }
 
         appliedRevision = SoundState.revision
     }
@@ -665,9 +674,11 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
      * cut almost cancels. Complex response, `H = Σ` of stage ratios, no allocation.
      */
     private fun bankPeakDb(): Float {
+        bankMeanDb = 0f
         if (stageMask == 0 && !bassOn) return 0f
         val nyquist = sampleRate * 0.49
         var worst = 0.0
+        var sum = 0.0
         var p = 0
         while (p < SWEEP_POINTS) {
             val f = 20.0 * (nyquist / 20.0).pow(p.toDouble() / (SWEEP_POINTS - 1))
@@ -705,11 +716,16 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
                 }
                 i++
             }
+            sum += ln(if (re * re + im * im > 1e-9) re * re + im * im else 1e-9)
             p++
         }
+        bankMeanDb = (5.0 * sum / SWEEP_POINTS / LN10).toFloat()
         if (worst <= 1.0) return 0f
         return (10.0 * ln(worst) / LN10).toFloat()
     }
+
+    /** Log-average gain of the bank over the sweep: how much loudness the curve removes overall. */
+    private var bankMeanDb = 0f
 
     private fun setPeaking(index: Int, hz: Float, gainDb: Float) {
         if (gainDb == 0f || hz >= sampleRate * 0.49f) {
