@@ -463,7 +463,9 @@ class SoundTabView(context: Context) : ScrollView(context) {
         block.addView(top)
 
         val bar = SeekBar(context).apply {
-            max = SLIDER_STEPS
+            // this.max: the enclosing addRow() also has a `max` parameter, and locals shadow
+            // an implicit receiver in Kotlin.
+            this.max = SLIDER_STEPS
             progressDrawable = ContextCompat.getDrawable(
                 this@SoundTabView.context, R.drawable.seekbar_sound
             )
