@@ -20,50 +20,49 @@
     android:paddingTop="10dp"
     android:paddingBottom="16dp">
 
-    <!-- Header: collapse, the context capsule, and the sleep badge when a timer runs. -->
-    <LinearLayout
+    <!--
+      Header. A frame, not a row: with a row the centred capsule is only centred in the space left
+      between the chevron and whatever sits on the right, so it drifts right as soon as the sleep chip
+      disappears. Overlapping three anchored children keeps the capsule on the true screen centre.
+    -->
+    <FrameLayout
         android:layout_width="match_parent"
-        android:layout_height="46dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal">
+        android:layout_height="46dp">
 
         <ImageButton
             android:id="@+id/btnCollapse"
             android:layout_width="42dp"
             android:layout_height="42dp"
+            android:layout_gravity="start|center_vertical"
             android:background="@drawable/bg_player_circle"
             android:contentDescription="Collapse"
             android:padding="10dp"
             android:src="@drawable/ic_chevron_down"
             app:tint="@color/text_primary" />
 
-        <LinearLayout
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="1"
+        <TextView
+            android:id="@+id/tvNowContext"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:background="@drawable/bg_player_header_pill"
             android:gravity="center"
-            android:orientation="horizontal">
-
-            <TextView
-                android:id="@+id/tvNowContext"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:background="@drawable/bg_player_header_pill"
-                android:gravity="center"
-                android:letterSpacing="0.02"
-                android:maxLines="1"
-                android:paddingHorizontal="18dp"
-                android:paddingVertical="8dp"
-                android:text="Now playing"
-                android:textColor="@color/text_primary"
-                android:textSize="13sp"
-                android:textStyle="bold" />
-        </LinearLayout>
+            android:letterSpacing="0.02"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:maxWidth="200dp"
+            android:paddingHorizontal="18dp"
+            android:paddingVertical="8dp"
+            android:text="Now playing"
+            android:textColor="@color/text_primary"
+            android:textSize="13sp"
+            android:textStyle="bold" />
 
         <TextView
             android:id="@+id/tvSleepBadge"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:layout_gravity="end|center_vertical"
             android:background="@drawable/bg_player_header_pill"
             android:gravity="center"
             android:minWidth="42dp"
@@ -73,7 +72,7 @@
             android:textSize="12sp"
             android:textStyle="bold"
             android:visibility="gone" />
-    </LinearLayout>
+    </FrameLayout>
 
     <!-- Cover art. -->
     <FrameLayout

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Backdrop for the per-row overflow menu. The system PopupMenu draws a square-cornered panel with hard
+  shadow that belongs to no part of this design, so the menu is built as its own window on this card:
+  the sheet's scrim colour, the tiles' 14dp corner, and a hairline edge so it still separates from a
+  dark artwork-tinted background.
+-->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="@color/sheet_scrim" />
+    <stroke
+        android:width="1dp"
+        android:color="#1FFFFFFF" />
+    <corners android:radius="16dp" />
+</shape>

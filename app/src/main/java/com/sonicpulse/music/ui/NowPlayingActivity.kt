@@ -18,6 +18,7 @@ import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.CheckBox
+import android.widget.PopupWindow
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.SeekBar
@@ -168,6 +169,15 @@ class NowPlayingActivity : AppCompatActivity() {
         btnNowMore = findViewById(R.id.btnNowMore)
         tvSleepBadge = findViewById(R.id.tvSleepBadge)
         ivArtwork = findViewById(R.id.ivNowArtwork)
+        // Clipping to a rounded outline rounds all four corners whatever is being shown — placeholder,
+        // error art, a bitmap that failed the transformation — which the Coil transformation alone could
+        // not guarantee, since centre-crop scales that bitmap (and its baked-in radius) up to fit.
+        ivArtwork.outlineProvider = object : android.view.ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: android.graphics.Outline) {
+                outline.setRoundRect(0, 0, view.width, view.height, dp(ARTWORK_CORNER_DP).toFloat())
+            }
+        }
+        ivArtwork.clipToOutline = true
         pbBuffering = findViewById(R.id.pbNowBuffering)
         tvTitle = findViewById(R.id.tvNowTitle)
         tvArtist = findViewById(R.id.tvNowArtist)
@@ -464,7 +474,7 @@ class NowPlayingActivity : AppCompatActivity() {
             size(540, 540)
             allowHardware(false) // Required for Palette extraction
             crossfade(220)
-            transformations(RoundedCornersTransformation(dp(16).toFloat()))
+            transformations(RoundedCornersTransformation(dp(ARTWORK_CORNER_DP).toFloat()))
             placeholder(R.drawable.bg_rounded)
             error(R.drawable.bg_rounded)
             target(
@@ -1146,7 +1156,13 @@ class NowPlayingActivity : AppCompatActivity() {
         var endOfSong = endOfSongActive
         val endChip = TextView(this)
         fun paintEndChip() {
-            endChip.setBackgroundColor(if (endOfSong) accent else chipFill)
+            // setBackgroundColor() would swap the rounded drawable out for a ColorDrawable, i.e. a
+            // rectangle. The shape has to survive the repaint, so its colour is changed in place.
+            val shape = endChip.background as? GradientDrawable ?: GradientDrawable().apply {
+                cornerRadius = dp(100).toFloat()
+            }
+            shape.setColor(if (endOfSong) accent else chipFill)
+            endChip.background = shape
             endChip.setTextColor(if (endOfSong) ambientOnAccent else Color.WHITE)
         }
         fun dimWheels(dim: Boolean) {
@@ -1322,6 +1338,75 @@ class NowPlayingActivity : AppCompatActivity() {
     }
 
     /**
+     * The per-row overflow menu, drawn by hand instead of using android.widget.PopupMenu.
+     *
+     * The platform popup arrives as a square-cornered system panel with its own text size and shadow —
+     * the one element on this screen that belongs to no part of the design — and it cannot be reliably
+     * restyled from app code across API levels. A focusable PopupWindow gives the identical behaviour
+     * (tap outside dismisses, back closes) on the sheet's own card: 16dp corner, hairline edge, icon
+     * rows in the artwork accent, and a fade so it does not just appear.
+     */
+    private fun showRowMenu(anchor: View, actions: List<RowAction>) {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_menu_card)
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+        }
+        val popup = PopupWindow(dp(216), ViewGroup.LayoutParams.WRAP_CONTENT, true).apply {
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            elevation = dp(16).toFloat()
+            isOutsideTouchable = true
+            inputMethodMode = PopupWindow.INPUT_METHOD_NOT_NEEDED
+            contentView = card
+        }
+        val rippleId = android.util.TypedValue().let { outValue ->
+            theme.resolveAttribute(android.R.attr.selectableItemBackground, outValue, true)
+            outValue.resourceId
+        }
+        actions.forEachIndexed { index, action ->
+            if (index > 0) {
+                card.addView(View(this).apply { setBackgroundColor(0x14FFFFFF) }, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 1
+                ).apply {
+                    topMargin = dp(3); bottomMargin = dp(3)
+                    marginStart = dp(10); marginEnd = dp(10)
+                })
+            }
+            card.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                isClickable = true
+                if (rippleId != 0) setBackgroundResource(rippleId) else setBackgroundColor(Color.TRANSPARENT)
+                setPadding(dp(12), dp(13), dp(14), dp(13))
+                addView(ImageView(this@NowPlayingActivity).apply {
+                    setImageResource(action.iconRes)
+                    ImageViewCompat.setImageTintList(
+                        this, ColorStateList.valueOf(action.tint)
+                    )
+                }, LinearLayout.LayoutParams(dp(19), dp(19)))
+                addView(TextView(this@NowPlayingActivity).apply {
+                    text = action.label
+                    textSize = 15f
+                    setTextColor(Color.WHITE)
+                    setPadding(dp(13), 0, 0, 0)
+                }, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ))
+                setOnClickListener {
+                    popup.dismiss()
+                    action.run()
+                }
+            }, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
+        }
+        // Right-aligned on the three-dot button rather than left-aligned on it, so the card grows into
+        // the list instead of off the edge of the screen.
+        popup.showAsDropDown(anchor, -(dp(216) - anchor.width), -dp(12))
+        card.startAnimation(android.view.animation.AlphaAnimation(0f, 1f).apply { duration = 130 })
+    }
+
+    /**
      * Shapes every sheet on this screen the way the reference sheets are shaped: full-bleed, opened
      * straight into the expanded state, and tall enough that the up-next list gets a real number of
      * rows instead of a scrollable strip.
@@ -1460,7 +1545,7 @@ class NowPlayingActivity : AppCompatActivity() {
         val rv = RecyclerView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                (resources.displayMetrics.heightPixels * 0.42f).toInt()
+                (resources.displayMetrics.heightPixels * 0.56f).toInt()
             )
             layoutManager = lm
             clipToPadding = false
@@ -1528,25 +1613,23 @@ class NowPlayingActivity : AppCompatActivity() {
                     val pos = holder.bindingAdapterPosition
                     if (pos !in visible.indices) return@setOnClickListener
                     val target = visible[pos]
-                    val menu = android.widget.PopupMenu(this@NowPlayingActivity, anchor)
+                    val actions = ArrayList<RowAction>()
                     if (target != c.currentMediaItemIndex) {
-                        menu.menu.add("Play now").setOnMenuItemClickListener {
+                        actions.add(RowAction("Play now", R.drawable.ic_play, ambientAccent) {
                             c.seekTo(target, 0L)
                             c.play()
                             redraw()
-                            true
-                        }
+                        })
                     }
                     if (c.mediaItemCount > 1) {
-                        menu.menu.add("Remove from queue").setOnMenuItemClickListener {
+                        actions.add(RowAction("Remove from queue", R.drawable.ic_close, 0xB3FFFFFF.toInt()) {
                             c.removeMediaItem(target)
                             queueItems.removeAt(target)
                             redraw()
                             subheading.text = queueLabel()
-                            true
-                        }
+                        })
                     }
-                    menu.show()
+                    if (actions.isNotEmpty()) showRowMenu(anchor, actions)
                 }
             }
 
@@ -1652,7 +1735,7 @@ class NowPlayingActivity : AppCompatActivity() {
             listFrame,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                (resources.displayMetrics.heightPixels * 0.42f).toInt()
+                (resources.displayMetrics.heightPixels * 0.56f).toInt()
             )
         )
 
@@ -1752,7 +1835,7 @@ class NowPlayingActivity : AppCompatActivity() {
             rv.scrollToPosition(if (at >= 0) at else 0)
         }
         dialog.setContentView(root)
-        expandSheetToFullWidth(dialog, 0.9f)
+        expandSheetToFullWidth(dialog, 0.94f)
         dialog.show()
     }
 
@@ -1866,4 +1949,17 @@ class NowPlayingActivity : AppCompatActivity() {
         val tvQueueDuration: TextView = itemView.findViewById(R.id.tvQueueDuration)
         val btnRemove: ImageButton = itemView.findViewById(R.id.btnQueueRemove)
     }
+    companion object {
+        /** 22dp reads as a soft square on a 312dp cover; the reference cover corners are ~20dp. */
+        private const val ARTWORK_CORNER_DP = 22
+    }
 }
+
+/** One line of the queue row menu: label, glyph, glyph colour, and what pressing it does. */
+private data class RowAction(
+    val label: String,
+    val iconRes: Int,
+    val tint: Int,
+    val run: () -> Unit
+)
+
