@@ -1352,12 +1352,15 @@ class NowPlayingActivity : AppCompatActivity() {
             setBackgroundResource(R.drawable.bg_menu_card)
             setPadding(dp(6), dp(6), dp(6), dp(6))
         }
-        val popup = PopupWindow(dp(216), ViewGroup.LayoutParams.WRAP_CONTENT, true).apply {
+        // (View, int, int, boolean) is the signature that takes a focusable flag — the three-argument
+        // (int, int, boolean) overload does not exist.
+        val popup = PopupWindow(
+            card, dp(216), ViewGroup.LayoutParams.WRAP_CONTENT, true
+        ).apply {
             setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
             elevation = dp(16).toFloat()
             isOutsideTouchable = true
             inputMethodMode = PopupWindow.INPUT_METHOD_NOT_NEEDED
-            contentView = card
         }
         val rippleId = android.util.TypedValue().let { outValue ->
             theme.resolveAttribute(android.R.attr.selectableItemBackground, outValue, true)
