@@ -42,7 +42,25 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew :app:assembleRelease --no-daemon
+        run: |
+          set +e
+          ./gradlew :app:assembleRelease --no-daemon --console=plain --stacktrace > /tmp/build.log 2>&1
+          status=$?
+          cat /tmp/build.log
+          if [ "$status" -ne 0 ]; then
+            python3 - <<'PY'
+          import re
+          lines = open('/tmp/build.log', errors='ignore').read().splitlines()
+          pat = re.compile(r'^(e: |w: .*error|error:|FAILURE|Caused by:|\* What went wrong|\* Try:|Unresolved reference|conflicting overloads|Expected|AAPT|Execution failed)')
+          sel = [l.strip() for l in lines if pat.search(l.strip())]
+          if not sel:
+              sel = lines[-25:]
+          for l in sel[:25]:
+              l = l.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+              print('::error::%s' % l)
+          PY
+          fi
+          exit $status
 
       - name: Name APK
         run: cp app/build/outputs/apk/release/app-release.apk "SonicPulse-v1.0.${{ github.run_number }}.apk"
