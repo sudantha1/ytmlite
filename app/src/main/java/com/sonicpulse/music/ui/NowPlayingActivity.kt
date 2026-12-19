@@ -1844,10 +1844,19 @@ class NowPlayingActivity : AppCompatActivity() {
         val videoId = SongItem.extractVideoId(currentItem.mediaId)
 
         val dialog = BottomSheetDialog(this)
+        dialog.window?.setBackgroundDrawable(
+            android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
+        )
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(getColor(R.color.surface_dark))
-            setPadding(48, 36, 48, 44)
+            // Same sheet language as the queue and the timer: the artwork-darkened surface with the top
+            // corners rounded, instead of the old flat grey panel with square corners.
+            background = GradientDrawable().apply {
+                val radius = dp(28).toFloat()
+                cornerRadii = floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f)
+                setColor(ambientSurface)
+            }
+            setPadding(dp(22), dp(16), dp(22), dp(24))
         }
         val title = TextView(this).apply {
             text = "Lyrics"
