@@ -21,6 +21,8 @@ import android.view.animation.DecelerateInterpolator
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
+import android.content.res.ColorStateList
+import android.graphics.Typeface
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
@@ -56,7 +58,6 @@ import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import coil.load
 import coil.transform.CircleCropTransformation
 import coil.transform.RoundedCornersTransformation
-import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.common.util.concurrent.ListenableFuture
 import com.metrolist.innertubex.extraction.AudioQuality
@@ -75,6 +76,7 @@ import com.sonicpulse.music.data.SonicPulseEngine
 import com.sonicpulse.music.player.DirectAudioCache
 import com.sonicpulse.music.player.PlaybackService
 import com.sonicpulse.music.ui.AppDialogs
+import com.sonicpulse.music.ui.BrowseCategoryAdapter
 import com.sonicpulse.music.ui.ChipAdapter
 import com.sonicpulse.music.ui.HomeFeedAdapter
 import com.sonicpulse.music.ui.LibraryAdapter
@@ -121,7 +123,19 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var mainRoot: LinearLayout
     private lateinit var progressBar: ProgressBar
-    private lateinit var bottomNav: BottomNavigationView
+
+    // Floating glass dock: tab pill + expanded mini player + compact (docked) player
+    private lateinit var bottomDock: FrameLayout
+    private lateinit var navBar: LinearLayout
+    private lateinit var miniDock: LinearLayout
+    private var dockCollapsed = false
+    private data class NavTab(
+        val root: LinearLayout,
+        val iconBox: FrameLayout,
+        val icon: ImageView,
+        val label: TextView
+    )
+    private lateinit var navTabs: Map<MainTab, NavTab>
 
     // Home views
     private lateinit var homeContainer: LinearLayout
@@ -165,6 +179,20 @@ class MainActivity : AppCompatActivity() {
 
     // Floating Frosted Glass Pill Mini-Player
     private lateinit var miniPlayer: LinearLayout
+    private lateinit var flDockTab: FrameLayout
+    private lateinit var ivDockTab: ImageView
+    private lateinit var ivDockThumb: ImageView
+    private lateinit var tvDockTitle: TextView
+    private lateinit var tvDockArtist: TextView
+    private lateinit var btnDockPlayPause: ImageButton
+    private lateinit var btnDockNext: ImageButton
+    private lateinit var btnDockSearch: ImageButton
+    private lateinit var tvHomeGreeting: TextView
+    private lateinit var tvHomeSubtitle: TextView
+    private lateinit var lpBrowseCategories: LinearLayout
+    private lateinit var rvBrowseCategories: RecyclerView
+    private lateinit var browseCategoryAdapter: BrowseCategoryAdapter
+    private var browseCategoriesLoaded = false
     private lateinit var ivMiniThumb: ImageView
     private lateinit var tvMiniTitle: TextView
     private lateinit var tvMiniArtist: TextView
@@ -245,7 +273,7 @@ class MainActivity : AppCompatActivity() {
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            btnMiniPlayPause.setImageResource(if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play)
+            syncPlayIcons(isPlaying)
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -276,7 +304,7 @@ class MainActivity : AppCompatActivity() {
             val cause = error.cause?.localizedMessage ?: error.localizedMessage ?: error.errorCodeName
             lastPlaybackError = "${error.errorCodeName}\n\n$cause"
             tvMiniArtist.text = "Playback error — tap to inspect"
-            btnMiniPlayPause.setImageResource(R.drawable.ic_play)
+            syncPlayIcons(false)
         }
     }
 
@@ -319,6 +347,9 @@ class MainActivity : AppCompatActivity() {
 
         requestNotificationPermissionIfNeeded()
         setupAdapters()
+        setupBottomNavActions()
+        installDockCollapse()
+        updateGreeting()
         setupListeners()
         setupPredictiveBack()
         refreshFavoriteUrls()
@@ -340,7 +371,8 @@ class MainActivity : AppCompatActivity() {
             val controller = runCatching { controllerFuture?.get() }.getOrNull() ?: return@addListener
             mediaController = controller
             controller.addListener(playerListener)
-            syncMiniPlayerWithController()
+            updateGreeting()
+        syncMiniPlayerWithController()
         }, ContextCompat.getMainExecutor(this))
 
         refreshFavoriteUrls()
@@ -360,7 +392,6 @@ class MainActivity : AppCompatActivity() {
     private fun bindViews() {
         mainRoot = findViewById(R.id.mainRoot)
         progressBar = findViewById(R.id.progressBar)
-        bottomNav = findViewById(R.id.bottomNav)
 
         homeContainer = findViewById(R.id.homeContainer)
         btnHomeSettings = findViewById(R.id.btnHomeSettings)
@@ -399,6 +430,27 @@ class MainActivity : AppCompatActivity() {
         rvLibrary = findViewById(R.id.rvLibrary)
         fabNewPlaylist = findViewById(R.id.fabNewPlaylist)
 
+        bottomDock = findViewById(R.id.bottomDock)
+        navBar = findViewById(R.id.navBar)
+        navTabs = mapOf(
+            MainTab.HOME to bindNavTab(R.id.navHome, R.drawable.ic_home, "Home"),
+            MainTab.SEARCH to bindNavTab(R.id.navSearch, R.drawable.ic_search, "Search"),
+            MainTab.LIBRARY to bindNavTab(R.id.navLibrary, R.drawable.ic_library, "Library")
+        )
+        miniDock = findViewById(R.id.miniDock)
+        flDockTab = findViewById(R.id.flDockTab)
+        ivDockTab = findViewById(R.id.ivDockTab)
+        ivDockThumb = findViewById(R.id.ivDockThumb)
+        tvDockTitle = findViewById(R.id.tvDockTitle)
+        tvDockArtist = findViewById(R.id.tvDockArtist)
+        btnDockPlayPause = findViewById(R.id.btnDockPlayPause)
+        btnDockNext = findViewById(R.id.btnDockNext)
+        btnDockSearch = findViewById(R.id.btnDockSearch)
+        tvHomeGreeting = findViewById(R.id.tvHomeGreeting)
+        tvHomeSubtitle = findViewById(R.id.tvHomeSubtitle)
+        lpBrowseCategories = findViewById(R.id.lpBrowseCategories)
+        rvBrowseCategories = findViewById(R.id.rvBrowseCategories)
+
         miniPlayer = findViewById(R.id.miniPlayer)
         ivMiniThumb = findViewById(R.id.ivMiniThumb)
         tvMiniTitle = findViewById(R.id.tvMiniTitle)
@@ -416,12 +468,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyEdgeToEdgeInsets() {
+        val gap = (10 * resources.displayMetrics.density).toInt()
         ViewCompat.setOnApplyWindowInsetsListener(mainRoot) { view, insets ->
             val sys = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            // Content runs under both system bars; only the dock keeps the safe-area margin so the
+            // glass pill floats over artwork exactly like the reference screenshots.
             view.setPadding(0, sys.top, 0, 0)
-            bottomNav.setPadding(0, 0, 0, sys.bottom)
+            bottomDock.setPadding(0, 0, 0, sys.bottom + gap)
             insets
         }
+        ViewCompat.requestApplyInsets(mainRoot)
     }
 
     private fun setupPredictiveBack() {
@@ -437,7 +493,7 @@ class MainActivity : AppCompatActivity() {
                         showRecentSearchesState()
                     }
                     currentTab != MainTab.HOME -> {
-                        bottomNav.selectedItemId = R.id.nav_home
+                        switchTab(MainTab.HOME)
                     }
                     else -> {
                         isEnabled = false
@@ -571,15 +627,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupListeners() {
-        bottomNav.setOnItemSelectedListener { item ->
-            when (item.itemId) {
-                R.id.nav_home -> switchTab(MainTab.HOME)
-                R.id.nav_search -> switchTab(MainTab.SEARCH)
-                R.id.nav_library -> switchTab(MainTab.LIBRARY)
-                else -> return@setOnItemSelectedListener false
-            }
-            true
+        navTabs.forEach { (tab, item) ->
+            item.root.setOnClickListener { onNavTabTapped(tab) }
         }
+        renderNavSelection()
 
         swipeRefreshHome.setOnRefreshListener {
             val activeChip = homeChips.getOrNull(activeHomeChipIndex)
@@ -610,8 +661,11 @@ class MainActivity : AppCompatActivity() {
                     suggestionJob?.cancel()
                     lastSearchQuery = ""
                     showRecentSearchesState()
-                } else if (query.trim() != lastSearchQuery) {
-                    triggerLiveSuggestions(query.trim())
+                } else {
+                    lpBrowseCategories.visibility = View.GONE
+                    if (query.trim() != lastSearchQuery) {
+                        triggerLiveSuggestions(query.trim())
+                    }
                 }
             }
             override fun afterTextChanged(s: Editable?) = Unit
@@ -737,6 +791,9 @@ class MainActivity : AppCompatActivity() {
     private fun switchTab(tab: MainTab) {
         if (currentTab == tab) return
         currentTab = tab
+        renderNavSelection()
+        updateDockTabIcon()
+        setDockCollapsed(false)
         if (tab != MainTab.SEARCH) hideKeyboard()
 
         val targetView: View = when (tab) {
@@ -752,8 +809,12 @@ class MainActivity : AppCompatActivity() {
         targetView.animate().alpha(1f).setDuration(150L).start()
 
         when (tab) {
-            MainTab.HOME -> if (!homeLoadedFromNetwork) loadHomeFeed(force = false)
+            MainTab.HOME -> {
+                updateGreeting()
+                if (!homeLoadedFromNetwork) loadHomeFeed(force = false)
+            }
             MainTab.SEARCH -> {
+                maybeLoadBrowseCategories()
                 if (etSearch.text.isNullOrBlank()) {
                     showRecentSearchesState()
                 }
@@ -976,6 +1037,8 @@ class MainActivity : AppCompatActivity() {
         recentHeaderRow.visibility = View.VISIBLE
         tvSearchHeaderLabel.text = if (AccountPrefs.isLoggedIn()) "Recent searches (Synced)" else "Recent searches"
         btnClearRecentSearches.visibility = View.VISIBLE
+        lpBrowseCategories.visibility = View.VISIBLE
+        maybeLoadBrowseCategories()
         loadRecentSearches(fetchRemote = true)
     }
 
@@ -1791,6 +1854,7 @@ class MainActivity : AppCompatActivity() {
                 .build()
         }
 
+        setDockCollapsed(false)
         if (miniPlayer.visibility != View.VISIBLE) {
             miniPlayer.alpha = 0f
             miniPlayer.translationY = 40f
@@ -1807,15 +1871,240 @@ class MainActivity : AppCompatActivity() {
         syncMiniPlayerMetadata()
     }
 
+    // ================= FLOATING GLASS DOCK =================
+
+    private fun bindNavTab(rootId: Int, iconRes: Int, label: String): NavTab {
+        val root = findViewById<LinearLayout>(rootId)
+        return NavTab(
+            root = root,
+            iconBox = root.findViewById(R.id.flNavIcon),
+            icon = root.findViewById(R.id.ivNavIcon),
+            label = root.findViewById(R.id.tvNavLabel)
+        ).also {
+            it.icon.setImageResource(iconRes)
+            it.label.text = label
+        }
+    }
+
+    private fun setupBottomNavActions() {
+        // The docked player mirrors the expanded pill; performClick() keeps one code path.
+        miniDock.setOnClickListener { openNowPlaying() }
+        btnDockPlayPause.setOnClickListener { btnMiniPlayPause.performClick() }
+        btnDockNext.setOnClickListener { btnMiniNext.performClick() }
+        btnDockSearch.setOnClickListener {
+            if (currentTab == MainTab.SEARCH) {
+                etSearch.requestFocus()
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                imm.showSoftInput(etSearch, InputMethodManager.SHOW_IMPLICIT)
+            } else {
+                switchTab(MainTab.SEARCH)
+            }
+        }
+        flDockTab.setOnClickListener {
+            setDockCollapsed(false)
+            scrollCurrentTabToTop()
+        }
+        setupBrowseCategories()
+    }
+
+    private fun onNavTabTapped(tab: MainTab) {
+        if (currentTab == tab) {
+            // Second tap on the active tab: back to the top, like the reference app.
+            setDockCollapsed(false)
+            scrollCurrentTabToTop()
+            return
+        }
+        switchTab(tab)
+    }
+
+    private fun renderNavSelection() {
+        navTabs.forEach { (tab, item) ->
+            val selected = tab == currentTab
+            item.iconBox.setBackgroundResource(
+                if (selected) R.drawable.bg_glass_tab_active else android.R.color.transparent
+            )
+            ImageViewCompat.setImageTintList(
+                item.icon,
+                ColorStateList.valueOf(
+                    getColor(if (selected) R.color.text_primary else R.color.text_muted)
+                )
+            )
+            item.label.setTextColor(getColor(if (selected) R.color.text_primary else R.color.text_muted))
+            item.label.typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        }
+    }
+
+    private fun updateDockTabIcon() {
+        ivDockTab.setImageResource(
+            when (currentTab) {
+                MainTab.HOME -> R.drawable.ic_home
+                MainTab.SEARCH -> R.drawable.ic_search
+                MainTab.LIBRARY -> R.drawable.ic_library
+            }
+        )
+    }
+
+    private fun scrollCurrentTabToTop() {
+        val rv = when (currentTab) {
+            MainTab.HOME -> rvHomeFeed
+            MainTab.SEARCH ->
+                if (rvSearchResults.visibility == View.VISIBLE) rvSearchResults else rvRecentSearches
+            MainTab.LIBRARY -> rvLibrary
+        }
+        val offset = rv.computeVerticalScrollOffset()
+        if (offset > 0) rv.smoothScrollBy(0, -offset)
+    }
+
+    /**
+     * Scrolling down parks the tab pill out of the way and slides the compact player into its
+     * slot; scrolling up reverses it. Only meaningful while something is loaded, otherwise the
+     * tabs stay put (hiding them would leave a dead strip).
+     */
+    private fun setDockCollapsed(collapsed: Boolean) {
+        val hasTrack = mediaController?.currentMediaItem != null
+        if (!hasTrack) {
+            dockCollapsed = false
+            navBar.visibility = View.VISIBLE
+            navBar.alpha = 1f
+            navBar.translationY = 0f
+            miniDock.visibility = View.INVISIBLE
+            miniDock.alpha = 0f
+            return
+        }
+        if (dockCollapsed == collapsed) return
+        dockCollapsed = collapsed
+
+        val duration = 210L
+        val slide = 72f * resources.displayMetrics.density
+        if (collapsed) {
+            miniDock.alpha = 0f
+            miniDock.translationY = slide
+            miniDock.visibility = View.VISIBLE
+            miniDock.animate().alpha(1f).translationY(0f).setDuration(duration).start()
+            navBar.animate().alpha(0f).translationY(slide * 0.45f).setDuration(duration)
+                .withEndAction { if (dockCollapsed) navBar.visibility = View.INVISIBLE }.start()
+            miniPlayer.animate().alpha(0f).translationY(slide).setDuration(duration)
+                .withEndAction { if (dockCollapsed) miniPlayer.visibility = View.GONE }.start()
+        } else {
+            navBar.visibility = View.VISIBLE
+            navBar.alpha = 0f
+            navBar.translationY = slide * 0.45f
+            navBar.animate().alpha(1f).translationY(0f).setDuration(duration).start()
+            miniPlayer.visibility = View.VISIBLE
+            miniPlayer.alpha = 0f
+            miniPlayer.translationY = slide
+            miniPlayer.animate().alpha(1f).translationY(0f).setDuration(duration).start()
+            miniDock.animate().alpha(0f).translationY(slide).setDuration(duration)
+                .withEndAction { if (!dockCollapsed) miniDock.visibility = View.INVISIBLE }.start()
+        }
+    }
+
+    private val dockScrollListener = object : RecyclerView.OnScrollListener() {
+        private var accumulated = 0
+
+        override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+            if (dy == 0) return
+            val playerVisible = miniPlayer.visibility == View.VISIBLE ||
+                miniDock.visibility == View.VISIBLE
+            if (!playerVisible) return
+            if ((dy > 0) != (accumulated > 0)) accumulated = 0
+            accumulated += dy
+            val threshold = (26 * resources.displayMetrics.density).toInt()
+            if (accumulated >= threshold) {
+                setDockCollapsed(true)
+                accumulated = 0
+            } else if (accumulated <= -threshold) {
+                setDockCollapsed(false)
+                accumulated = 0
+            }
+        }
+
+        override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+            if (newState == RecyclerView.SCROLL_STATE_IDLE) accumulated = 0
+        }
+    }
+
+    private fun installDockCollapse() {
+        listOf(rvHomeFeed, rvSearchResults, rvRecentSearches, rvLibrary)
+            .forEach { it.addOnScrollListener(dockScrollListener) }
+    }
+
+    // ================= BROWSE CATEGORIES (Search tab) =================
+
+    private fun setupBrowseCategories() {
+        browseCategoryAdapter = BrowseCategoryAdapter { card ->
+            etSearch.setText("")
+            lastSearchQuery = ""
+            executeSearch(card.title, recordHistory = false)
+            // executeSearch swaps the list in; keep the grid hidden until the query is cleared.
+            lpBrowseCategories.visibility = View.GONE
+        }
+        rvBrowseCategories.layoutManager = GridLayoutManager(this, 2)
+        rvBrowseCategories.adapter = browseCategoryAdapter
+        rvBrowseCategories.isNestedScrollingEnabled = false
+    }
+
+    private fun maybeLoadBrowseCategories() {
+        if (browseCategoriesLoaded) return
+        browseCategoriesLoaded = true
+        lifecycleScope.launch {
+            val cards = withContext(Dispatchers.IO) {
+                runCatching { SonicPulseEngine.getBrowseCategories() }.getOrDefault(emptyList())
+            }
+            browseCategoryAdapter.submit(cards)
+            lpBrowseCategories.visibility =
+                if (etSearch.text.isNullOrBlank() && currentTab == MainTab.SEARCH) View.VISIBLE else View.GONE
+        }
+    }
+
+    // ================= TIME BASED GREETING =================
+
+    /** "Good morning / afternoon / evening" + first name, refreshed whenever Home is shown. */
+    private fun updateGreeting() {
+        val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+        val greeting = when (hour) {
+            in 5..11 -> "Good morning"
+            in 12..16 -> "Good afternoon"
+            in 17..20 -> "Good evening"
+            else -> "Good night"
+        }
+        val firstName = AccountPrefs.accountName.trim()
+            .substringBefore(' ')
+            .takeIf { it.isNotBlank() && it.length <= 18 }
+        tvHomeGreeting.text = firstName?.let { "$greeting, $it" } ?: greeting
+
+        val playing = mediaController?.mediaMetadata?.title?.toString()?.takeIf { it.isNotBlank() }
+        tvHomeSubtitle.text = when {
+            playing != null -> "Playing • $playing"
+            AccountPrefs.isLoggedIn() -> "Synced with your YouTube Music account"
+            else -> "Sign in to sync likes, history and playlists"
+        }
+    }
+
+    private fun syncPlayIcons(isPlaying: Boolean) {
+        val icon = if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play
+        btnMiniPlayPause.setImageResource(icon)
+        btnDockPlayPause.setImageResource(icon)
+    }
+
     private fun syncMiniPlayerWithController() {
         val controller = mediaController ?: return
         if (controller.currentMediaItem == null) {
+            dockCollapsed = false
             miniPlayer.visibility = View.GONE
+            miniPlayer.alpha = 1f
+            miniPlayer.translationY = 0f
+            miniDock.visibility = View.INVISIBLE
+            miniDock.alpha = 0f
+            navBar.visibility = View.VISIBLE
+            navBar.alpha = 1f
+            navBar.translationY = 0f
+            updateGreeting()
             return
         }
-        miniPlayer.visibility = View.VISIBLE
+        if (!dockCollapsed) miniPlayer.visibility = View.VISIBLE
         syncMiniPlayerMetadata()
-        btnMiniPlayPause.setImageResource(if (controller.isPlaying) R.drawable.ic_pause else R.drawable.ic_play)
+        syncPlayIcons(controller.isPlaying)
         progressBar.visibility = if (controller.playbackState == Player.STATE_BUFFERING) View.VISIBLE else View.GONE
     }
 
@@ -1836,6 +2125,16 @@ class MainActivity : AppCompatActivity() {
             size(128, 128)
             crossfade(false)
             transformations(RoundedCornersTransformation(14f))
+            placeholder(R.drawable.bg_rounded)
+            error(R.drawable.bg_rounded)
+        }
+        // The docked pill mirrors the same artwork/labels so the cross-fade shows no stale text.
+        tvDockTitle.text = md.title ?: ""
+        tvDockArtist.text = md.artist ?: ""
+        ivDockThumb.load(thumbUrl) {
+            size(112, 112)
+            crossfade(false)
+            transformations(RoundedCornersTransformation(12f))
             placeholder(R.drawable.bg_rounded)
             error(R.drawable.bg_rounded)
         }

@@ -934,3 +934,73 @@ class LibraryAdapter(
         }
     }
 }
+
+// ---- 6. Browse category tiles (Search tab) ----
+
+/**
+ * Glass mood/genre tiles. Tiles are titles only (no browse params needed): tapping one runs a
+ * search, which keeps signed-out users working and avoids a second detail surface.
+ */
+class BrowseCategoryAdapter(
+    private val onClick: (BrowseCardItem) -> Unit
+) : RecyclerView.Adapter<BrowseCategoryAdapter.CategoryVH>() {
+
+    private var items: List<BrowseCardItem> = emptyList()
+
+    fun submit(list: List<BrowseCardItem>) {
+        items = list
+        notifyDataSetChanged()
+    }
+
+    class CategoryVH(itemView: View) : RecyclerView.ViewHolder(itemView) {
+        val name: TextView = itemView.findViewById(R.id.tvCategoryName)
+        val art: ImageView = itemView.findViewById(R.id.ivCategoryArt)
+    }
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): CategoryVH = CategoryVH(
+        LayoutInflater.from(parent.context).inflate(R.layout.item_browse_category, parent, false)
+    )
+
+    override fun getItemCount(): Int = items.size
+
+    override fun onBindViewHolder(holder: CategoryVH, position: Int) {
+        val card = items[position]
+        holder.name.text = card.title
+        val icon = TILE_ICONS[position % TILE_ICONS.size]
+        val context = holder.art.context
+        if (card.thumbnailUrl.isNullOrBlank()) {
+            holder.art.setBackgroundResource(R.drawable.bg_glass_circle)
+            holder.art.setPadding(dp(context, 7), dp(context, 7), dp(context, 7), dp(context, 7))
+            holder.art.imageTintList = ColorStateList.valueOf(
+                ContextCompat.getColor(context, R.color.text_secondary)
+            )
+            holder.art.setImageResource(icon)
+        } else {
+            holder.art.background = null
+            holder.art.setPadding(0, 0, 0, 0)
+            holder.art.imageTintList = null
+            holder.art.load(card.thumbnailUrl) {
+                size(96, 96)
+                crossfade(false)
+                transformations(CircleCropTransformation())
+                placeholder(icon)
+                error(icon)
+            }
+        }
+        holder.itemView.setOnClickListener { onClick(card) }
+    }
+
+    private fun dp(context: android.content.Context, value: Int): Int =
+        (value * context.resources.displayMetrics.density).toInt()
+
+    companion object {
+        private val TILE_ICONS = intArrayOf(
+            R.drawable.ic_music_note,
+            R.drawable.ic_trending,
+            R.drawable.ic_timer,
+            R.drawable.ic_queue,
+            R.drawable.ic_heart_outline,
+            R.drawable.ic_library
+        )
+    }
+}

@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?><!-- Glass mood/genre tile for the Search tab grid. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="104dp"
+    android:layout_margin="6dp"
+    android:background="@drawable/bg_glass_tile"
+    android:clickable="true"
+    android:focusable="true"
+    android:foreground="?attr/selectableItemBackground">
+
+    <View
+        android:layout_width="74dp"
+        android:layout_height="74dp"
+        android:layout_gravity="end|top"
+        android:layout_marginTop="-18dp"
+        android:layout_marginEnd="-16dp"
+        android:background="@drawable/bg_avatar_ring"
+        android:alpha="0.10" />
+
+    <ImageView
+        android:id="@+id/ivCategoryArt"
+        android:layout_width="30dp"
+        android:layout_height="30dp"
+        android:layout_gravity="end|top"
+        android:layout_margin="12dp"
+        android:background="@drawable/bg_glass_circle"
+        android:contentDescription="@null"
+        android:padding="7dp"
+        android:src="@drawable/ic_music_note"
+        app:tint="@color/text_secondary" />
+
+    <TextView
+        android:id="@+id/tvCategoryName"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:layout_marginStart="14dp"
+        android:layout_marginEnd="14dp"
+        android:layout_marginBottom="13dp"
+        android:ellipsize="end"
+        android:maxLines="2"
+        android:textColor="@color/text_primary"
+        android:textSize="15.5sp"
+        android:textStyle="bold" />
+</FrameLayout>

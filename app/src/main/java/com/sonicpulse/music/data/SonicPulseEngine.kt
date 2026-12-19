@@ -197,6 +197,20 @@ private object SonicPulsePlayerConfigRepository : PlayerConfigRepository {
         set(value) { AccountPrefs.playerConfigRemoteEtag = value }
 }
 
+/** Offline / signed-out fallback for the Search tab's Browse categories grid. */
+private val FALLBACK_BROWSE_CATEGORIES = listOf(
+    "Workout", "Chill", "Focus", "Party", "Romantic", "Sad",
+    "Sleep", "Commute", "Sinhala", "Bollywood", "Tamil hits", "Hip-hop"
+).map { name ->
+    BrowseCardItem(
+        browseId = "CATEGORY:$name",
+        title = name,
+        subtitle = "",
+        thumbnailUrl = null,
+        isAlbum = false
+    )
+}
+
 object SonicPulseEngine {
 
     private const val TAG = "SonicPulseEngine"
@@ -592,6 +606,29 @@ object SonicPulseEngine {
             val root = NetworkClient.sharedJson.parseToJsonElement(response.bodyAsTextLimited(FEED_LIMIT_BYTES)).jsonObject
             extractAllCollections(root, includeArtists = false).distinctBy { it.browseId }
         }.getOrDefault(emptyList())
+    }
+
+    /**
+     * Mood/genre tiles for the Search tab's "Browse categories" grid. Titles are all the UI needs
+     * (tapping runs a search), so a partial parse still renders a usable grid; a fixed local list
+     * covers the signed-out / offline case where the moods page is not reachable.
+     */
+    suspend fun getBrowseCategories(): List<BrowseCardItem> = withContext(Dispatchers.IO) {
+        runCatching {
+            ensureVisitorDataIfNeeded()
+            val response = innerTube.browse(
+                YouTubeClient.WEB_REMIX,
+                browseId = "FEmusic_moods_and_genres",
+                setLogin = AccountPrefs.isLoggedIn()
+            )
+            if (!response.status.isSuccess()) return@runCatching emptyList()
+            val root = NetworkClient.sharedJson
+                .parseToJsonElement(response.bodyAsTextLimited(FEED_LIMIT_BYTES)).jsonObject
+            extractAllCollections(root, includeArtists = false)
+                .filter { !it.isAlbum && !it.isArtist && it.title.isNotBlank() }
+                .distinctBy { it.title.lowercase() }
+                .take(24)
+        }.getOrDefault(emptyList()).ifEmpty { FALLBACK_BROWSE_CATEGORIES }
     }
 
     suspend fun getLikedAlbums(): List<BrowseCardItem> = withContext(Dispatchers.IO) {

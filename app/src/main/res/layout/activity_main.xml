@@ -40,14 +40,35 @@
                 android:paddingTop="12dp"
                 android:paddingBottom="10dp">
 
-                <TextView
+                <LinearLayout
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="Home"
-                    android:textColor="@color/text_primary"
-                    android:textSize="26sp"
-                    android:textStyle="bold" />
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:id="@+id/tvHomeGreeting"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:text="Good morning"
+                        android:textColor="@color/text_primary"
+                        android:textSize="27sp"
+                        android:letterSpacing="-0.02"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvHomeSubtitle"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="1dp"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:text="Your mix is ready"
+                        android:textColor="@color/text_muted"
+                        android:textSize="12.5sp" />
+                </LinearLayout>
 
                 <ImageButton
                     android:id="@+id/btnHomeSettings"
@@ -117,7 +138,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="match_parent"
                     android:clipToPadding="false"
-                    android:paddingBottom="20dp" />
+                    android:paddingBottom="152dp" />
             </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
         </LinearLayout>
 
@@ -129,14 +150,25 @@
             android:orientation="vertical"
             android:visibility="gone">
 
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="18dp"
+                android:layout_marginTop="4dp"
+                android:layout_marginBottom="12dp"
+                android:letterSpacing="-0.02"
+                android:text="Search"
+                android:textColor="@color/text_primary"
+                android:textSize="27sp"
+                android:textStyle="bold" />
+
             <!-- Rounded Glass Pill Search Bar -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="52dp"
                 android:layout_marginHorizontal="16dp"
-                android:layout_marginTop="12dp"
                 android:layout_marginBottom="10dp"
-                android:background="@drawable/bg_floating_pill"
+                android:background="@drawable/bg_glass_search"
                 android:gravity="center_vertical"
                 android:orientation="horizontal"
                 android:paddingHorizontal="16dp">
@@ -192,6 +224,50 @@
                 android:layout_weight="1"
                 android:orientation="vertical">
 
+                <!-- Browse categories: mirrors YouTube Music's "Browse all" grid. Tapping a
+                     tile runs a search for that mood/genre, so it works signed out too. -->
+                <LinearLayout
+                    android:id="@+id/lpBrowseCategories"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingHorizontal="18dp"
+                        android:paddingTop="4dp"
+                        android:paddingBottom="10dp">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="Browse categories"
+                            android:textColor="@color/text_primary"
+                            android:textSize="19sp"
+                            android:textStyle="bold" />
+
+                        <ImageView
+                            android:layout_width="18dp"
+                            android:layout_height="18dp"
+                            android:contentDescription="@null"
+                            android:src="@drawable/ic_tune"
+                            app:tint="@color/text_muted" />
+                    </LinearLayout>
+
+                    <androidx.recyclerview.widget.RecyclerView
+                        android:id="@+id/rvBrowseCategories"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginBottom="10dp"
+                        android:clipToPadding="false"
+                        android:paddingHorizontal="14dp"
+                        android:minHeight="120dp" />
+                </LinearLayout>
+
                 <LinearLayout
                     android:id="@+id/recentHeaderRow"
                     android:layout_width="match_parent"
@@ -229,7 +305,7 @@
                     android:layout_height="0dp"
                     android:layout_weight="1"
                     android:clipToPadding="false"
-                    android:paddingBottom="14dp" />
+                    android:paddingBottom="152dp" />
             </LinearLayout>
 
             <TextView
@@ -248,7 +324,7 @@
                 android:layout_height="0dp"
                 android:layout_weight="1"
                 android:clipToPadding="false"
-                android:paddingBottom="14dp"
+                android:paddingBottom="152dp"
                 android:visibility="gone" />
         </LinearLayout>
 
@@ -454,7 +530,7 @@
                         android:layout_height="match_parent"
                         android:clipToPadding="false"
                         android:paddingHorizontal="10dp"
-                        android:paddingBottom="76dp" />
+                        android:paddingBottom="176dp" />
                 </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
             </LinearLayout>
 
@@ -465,7 +541,7 @@
                 android:layout_height="48dp"
                 android:layout_gravity="bottom|end"
                 android:layout_marginEnd="16dp"
-                android:layout_marginBottom="14dp"
+                android:layout_marginBottom="88dp"
                 android:background="@drawable/bg_fab_pill"
                 android:clickable="true"
                 android:elevation="6dp"
@@ -492,104 +568,251 @@
             </LinearLayout>
         </FrameLayout>
 
-    </FrameLayout>
-
-    <!-- Floating Frosted Glass Pill Mini-Player -->
-    <LinearLayout
-        android:id="@+id/miniPlayer"
-        android:layout_width="match_parent"
-        android:layout_height="66dp"
-        android:layout_marginHorizontal="10dp"
-        android:layout_marginBottom="8dp"
-        android:background="@drawable/bg_floating_pill"
-        android:clickable="true"
-        android:elevation="8dp"
-        android:focusable="true"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingStart="10dp"
-        android:paddingEnd="10dp"
-        android:visibility="gone">
-
-        <ImageView
-            android:id="@+id/ivMiniThumb"
-            android:layout_width="46dp"
-            android:layout_height="46dp"
-            android:scaleType="centerCrop" />
-
-        <LinearLayout
-            android:layout_width="0dp"
+        <!-- FLOATING GLASS DOCK
+             Overlays the tab content so artwork scrolls behind the pill.
+             Expanded: mini player above the tab pill. Collapsed (scroll down):
+             the tab pill slides away and the compact player takes its slot. -->
+        <FrameLayout
+            android:id="@+id/bottomDock"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginStart="12dp"
-            android:layout_marginEnd="6dp"
-            android:layout_weight="1"
-            android:orientation="vertical">
+            android:layout_gravity="bottom"
+            android:clipChildren="false">
 
-            <TextView
-                android:id="@+id/tvMiniTitle"
+            
+            <LinearLayout
+                android:id="@+id/miniDock"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:textColor="@color/text_primary"
-                android:textSize="14sp"
-                android:textStyle="bold" />
+                android:layout_height="60dp"
+                android:layout_gravity="bottom"
+                android:layout_marginStart="12dp"
+                android:layout_marginEnd="12dp"
+                android:layout_marginBottom="12dp"
+                android:alpha="0"
+                android:background="@drawable/bg_glass_nav"
+                android:clickable="true"
+                android:elevation="10dp"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
+                android:visibility="invisible">
 
-            <TextView
-                android:id="@+id/tvMiniArtist"
+                <FrameLayout
+                    android:id="@+id/flDockTab"
+                    android:layout_width="38dp"
+                    android:layout_height="38dp"
+                    android:layout_marginEnd="6dp"
+                    android:background="@drawable/bg_glass_tab_active"
+                    android:clickable="true"
+                    android:focusable="true">
+
+                    <ImageView
+                        android:id="@+id/ivDockTab"
+                        android:layout_width="19dp"
+                        android:layout_height="19dp"
+                        android:layout_gravity="center"
+                        android:contentDescription="@null"
+                        android:src="@drawable/ic_home"
+                        app:tint="@color/text_primary" />
+                </FrameLayout>
+
+                <ImageView
+                    android:id="@+id/ivDockThumb"
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:contentDescription="@null"
+                    android:scaleType="centerCrop" />
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="10dp"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:id="@+id/tvDockTitle"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvDockArtist"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="11.5sp" />
+                </LinearLayout>
+
+                <ImageButton
+                    android:id="@+id/btnDockPlayPause"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:background="@drawable/bg_play_rect"
+                    android:contentDescription="Play or pause"
+                    android:padding="9dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_pause"
+                    app:tint="@color/accent_on_pill" />
+
+                <ImageButton
+                    android:id="@+id/btnDockNext"
+                    android:layout_width="34dp"
+                    android:layout_height="34dp"
+                    android:layout_marginStart="4dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Next"
+                    android:padding="7dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_next"
+                    app:tint="@color/text_primary" />
+
+                <ImageButton
+                    android:id="@+id/btnDockSearch"
+                    android:layout_width="38dp"
+                    android:layout_height="38dp"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/bg_glass_circle"
+                    android:contentDescription="Search"
+                    android:padding="9dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_search"
+                    app:tint="@color/text_primary" />
+            </LinearLayout>
+
+            
+            <LinearLayout
+                android:id="@+id/miniPlayer"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:textColor="@color/text_secondary"
-                android:textSize="12sp" />
-        </LinearLayout>
+                android:layout_height="64dp"
+                android:layout_gravity="bottom"
+                android:layout_marginStart="12dp"
+                android:layout_marginEnd="12dp"
+                android:layout_marginBottom="80dp"
+                android:background="@drawable/bg_glass_mini"
+                android:clickable="true"
+                android:elevation="12dp"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp"
+                android:visibility="gone">
 
-        <ImageButton
-            android:id="@+id/btnMiniPrev"
-            android:layout_width="36dp"
-            android:layout_height="36dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="Previous"
-            android:padding="7dp"
-            android:scaleType="centerInside"
-            android:src="@drawable/ic_prev"
-            app:tint="@color/text_primary" />
+                <ImageView
+                    android:id="@+id/ivMiniThumb"
+                    android:layout_width="46dp"
+                    android:layout_height="46dp"
+                    android:contentDescription="@null"
+                    android:scaleType="centerCrop" />
 
-        <ImageButton
-            android:id="@+id/btnMiniPlayPause"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
-            android:layout_marginHorizontal="4dp"
-            android:background="@drawable/bg_play_rect"
-            android:contentDescription="Play or Pause"
-            android:padding="10dp"
-            android:scaleType="centerInside"
-            android:src="@drawable/ic_pause"
-            app:tint="@color/accent_on_pill" />
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
 
-        <ImageButton
-            android:id="@+id/btnMiniNext"
-            android:layout_width="36dp"
-            android:layout_height="36dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="Next"
-            android:padding="7dp"
-            android:scaleType="centerInside"
-            android:src="@drawable/ic_next"
-            app:tint="@color/text_primary" />
-    </LinearLayout>
+                    <TextView
+                        android:id="@+id/tvMiniTitle"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:textColor="@color/text_primary"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
 
-    <!-- Material 3 Dark Bottom Navigation Bar -->
-    <com.google.android.material.bottomnavigation.BottomNavigationView
-        android:id="@+id/bottomNav"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:background="@color/surface_dark"
-        app:itemActiveIndicatorStyle="@style/SonicPulse.BottomNav.Indicator"
-        app:itemIconTint="@color/nav_item_tint"
-        app:itemTextColor="@color/nav_item_tint"
-        app:labelVisibilityMode="labeled"
-        app:menu="@menu/bottom_nav_menu" />
+                    <TextView
+                        android:id="@+id/tvMiniArtist"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="12sp" />
+                </LinearLayout>
+
+                <ImageButton
+                    android:id="@+id/btnMiniPrev"
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Previous"
+                    android:padding="7dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_prev"
+                    app:tint="@color/text_primary" />
+
+                <ImageButton
+                    android:id="@+id/btnMiniPlayPause"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:layout_marginHorizontal="4dp"
+                    android:background="@drawable/bg_play_rect"
+                    android:contentDescription="Play or pause"
+                    android:padding="10dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_pause"
+                    app:tint="@color/accent_on_pill" />
+
+                <ImageButton
+                    android:id="@+id/btnMiniNext"
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Next"
+                    android:padding="7dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_next"
+                    app:tint="@color/text_primary" />
+            </LinearLayout>
+
+            
+            <LinearLayout
+                android:id="@+id/navBar"
+                android:layout_width="match_parent"
+                android:layout_height="60dp"
+                android:layout_gravity="bottom"
+                android:layout_marginStart="12dp"
+                android:layout_marginEnd="12dp"
+                android:layout_marginBottom="12dp"
+                android:background="@drawable/bg_glass_nav"
+                android:elevation="10dp"
+                android:orientation="horizontal"
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp">
+
+                <include layout="@layout/item_nav_tab"
+                    android:id="@+id/navHome"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1" />
+
+                <include layout="@layout/item_nav_tab"
+                    android:id="@+id/navSearch"
+                    android:layout_height="match_parent"
+                    android:layout_width="0dp"
+                    android:layout_weight="1" />
+
+                <include layout="@layout/item_nav_tab"
+                    android:id="@+id/navLibrary"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1" />
+            </LinearLayout>
+        </FrameLayout>
+
+    </FrameLayout>
 
 </LinearLayout>

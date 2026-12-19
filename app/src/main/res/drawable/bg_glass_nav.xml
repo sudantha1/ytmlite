@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?><!-- Floating glass pill: translucent body + light top edge. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="270"
+                android:endColor="#F2131313"
+                android:startColor="#E62A2A2A"
+                android:type="linear" />
+            <corners android:radius="999dp" />
+            <stroke
+                android:width="1dp"
+                android:color="#33FFFFFF" />
+        </shape>
+    </item>
+    <item
+        android:bottom="30dp"
+        android:left="10dp"
+        android:right="10dp"
+        android:top="1dp">
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="270"
+                android:endColor="#00FFFFFF"
+                android:startColor="#1AFFFFFF"
+                android:type="linear" />
+            <corners android:radius="999dp" />
+        </shape>
+    </item>
+</layer-list>
