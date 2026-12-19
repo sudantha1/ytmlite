@@ -23,7 +23,10 @@ class SoundRenderersFactory(context: Context) : DefaultRenderersFactory(context)
         enableFloatOutput: Boolean,
         enableAudioTrackPlaybackParams: Boolean
     ): AudioSink? = DefaultAudioSink.Builder()
-        .setEnableFloatOutput(enableFloatOutput)
+        // Float output deliberately stays off: Media3 skips audio processing (this chain *and* the
+        // Sonic speed/pitch stage) when float output is in use, so honouring the factory's flag would
+        // silently disable the Effects tab on devices that prefer float.
+        .setEnableFloatOutput(false)
         .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
         .setAudioProcessors(arrayOf<AudioProcessor>(SoundFxAudioProcessor()))
         .build()

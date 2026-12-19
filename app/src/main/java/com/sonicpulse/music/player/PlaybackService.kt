@@ -146,7 +146,12 @@ class PlaybackService : MediaSessionService() {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
 
-        applyAudioOffload(enabled = AccountPrefs.audioOffloadFailedBuild != Build.FINGERPRINT)
+        // Offload bypasses audio processors, so a restored "effects on" preference has to win here —
+        // otherwise the EQ would stay silent until the user touched the tab again.
+        SoundState.init(applicationContext)
+        applyAudioOffload(
+            enabled = AccountPrefs.audioOffloadFailedBuild != Build.FINGERPRINT && !SoundState.active
+        )
 
         SleepTimerManager.bindPauseAction {
             player.pause()
