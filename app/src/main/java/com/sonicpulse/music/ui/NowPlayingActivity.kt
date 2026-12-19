@@ -2,7 +2,6 @@ package com.sonicpulse.music.ui
 
 import android.content.ComponentName
 import android.content.Intent
-import android.view.ContextThemeWrapper
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.BitmapDrawable
@@ -18,7 +17,6 @@ import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.NumberPicker
 import android.widget.CheckBox
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -45,6 +43,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import coil.load
 import coil.transform.RoundedCornersTransformation
+import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.common.util.concurrent.ListenableFuture
 import com.sonicpulse.music.R
@@ -1079,48 +1078,37 @@ class NowPlayingActivity : AppCompatActivity() {
         })
 
         // ── the two wheels ──────────────────────────────────────────────────────────────────────
-        val wheels = ArrayList<NumberPicker>()
+        val wheels = ArrayList<SleepWheelView>()
         val wheelRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            clipChildren = false
         }
-        fun wheel(caption: String, max: Int, initial: Int): NumberPicker {
+        fun wheel(caption: String, max: Int, initial: Int): SleepWheelView {
             val column = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
             }
-            val card = LinearLayout(this).apply {
-                gravity = Gravity.CENTER
+            val cardSize = dp(124)
+            val card = FrameLayout(this).apply {
                 setBackgroundResource(R.drawable.bg_sheet_wheel)
-                // Clipping to the card's outline is what cuts the neighbour digits the way the
-                // reference does: the wheel is drawn larger than the card and trimmed by its edges.
+                // The wheel is three 46dp rows and the card is deliberately shorter, so clipping to the
+                // card's outline is what cuts the outer digits — exactly how the reference cuts them.
                 clipToOutline = true
             }
-            // A private styleable, so the wheel's digit colour cannot be set on the view: it is read
-            // from the theme at construction, hence the wrapper.
-            val picker = NumberPicker(ContextThemeWrapper(this, R.style.PlayerWheelTheme)).apply {
-                minValue = 0
-                this.maxValue = max
-                wrapSelectorWheel = true
-                value = initial.coerceIn(0, max)
-                setBackgroundColor(Color.TRANSPARENT)
-                if (android.os.Build.VERSION.SDK_INT >= 29) {
-                    setSelectionDividerHeight(0)
-                }
-                // The reference's centre digit is far larger than the platform wheel paints, and the
-                // text size of a NumberPicker is not reachable from app code. Scaling the view grows
-                // the whole wheel — digits and the dimmed neighbours together — which is what the
-                // screenshot actually shows, without fighting a private styleable.
-                scaleX = 1.3f
-                scaleY = 1.3f
-            }
+            // NumberPicker was tried first and abandoned: its digit size lives in a private styleable,
+            // so the centre number stayed at the platform default and the neighbour rows never had room
+            // to draw. SleepWheelView paints the three rows itself and wraps.
+            val picker = SleepWheelView(this, caption).apply { setRange(0, max, initial) }
             wheels.add(picker)
             card.addView(
                 picker,
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(112))
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.CENTER
+                )
             )
-            column.addView(card, LinearLayout.LayoutParams(dp(112), dp(112)))
+            column.addView(card, LinearLayout.LayoutParams(cardSize, cardSize))
             column.addView(TextView(this).apply {
                 text = caption
                 textSize = 13f
@@ -1145,7 +1133,7 @@ class NowPlayingActivity : AppCompatActivity() {
             // The colon sits on the card, not on the caption row beneath it.
             setPadding(0, 0, 0, dp(22))
         }, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, dp(112)
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(122)
         ))
         val minutes = wheel("Minute", 59, if (running > 0L) remainingMin % 60 else 15)
         root.addView(wheelRow)
@@ -1333,25 +1321,37 @@ class NowPlayingActivity : AppCompatActivity() {
     }
 
     /**
-     * Material's bottom sheet takes the width its content asks for, and a view built in code tends to
-     * wrap, which leaves a narrow card floating in the scrim. Both sheets in this screen are meant to
-     * be full-bleed, so the frame is widened and its own background cleared — otherwise the sheet
-     * shows Material's rounded white panel behind the artwork-tinted one.
+     * Shapes every sheet on this screen the way the reference sheets are shaped: full-bleed, opened
+     * straight into the expanded state, and tall enough that the up-next list gets a real number of
+     * rows instead of a scrollable strip.
+     *
+     * Material sizes the sheet from what the content asks for, and a programmatically built view tends
+     * to wrap; its own background also paints a rounded panel behind ours, so both are cleared here.
      */
-    private fun expandSheetToFullWidth(dialog: BottomSheetDialog) {
-        dialog.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)?.apply {
-            val params = layoutParams
-            if (params != null) {
-                params.width = ViewGroup.LayoutParams.MATCH_PARENT
-                if (params is android.widget.FrameLayout.LayoutParams) {
-                    params.marginStart = 0
-                    params.marginEnd = 0
-                }
-                layoutParams = params
-                requestLayout()
+    private fun expandSheetToFullWidth(dialog: BottomSheetDialog, peekFraction: Float = 0.86f) {
+        val sheet = dialog.findViewById<View>(
+            com.google.android.material.R.id.design_bottom_sheet
+        ) ?: return
+        val params = sheet.layoutParams
+        if (params != null) {
+            params.width = ViewGroup.LayoutParams.MATCH_PARENT
+            if (params is FrameLayout.LayoutParams) {
+                params.marginStart = 0
+                params.marginEnd = 0
             }
-            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            sheet.layoutParams = params
         }
+        sheet.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+        // The behaviour only exists once the sheet has been attached, so the shape is applied on show.
+        dialog.setOnShowListener {
+            runCatching {
+                val behavior = BottomSheetBehavior.from(sheet)
+                behavior.peekHeight = (resources.displayMetrics.heightPixels * peekFraction).toInt()
+                behavior.isHideable = false
+                behavior.state = BottomSheetBehavior.STATE_EXPANDED
+            }
+        }
+        sheet.requestLayout()
     }
 
     private fun showQueueBottomSheet() {
@@ -1459,7 +1459,7 @@ class NowPlayingActivity : AppCompatActivity() {
         val rv = RecyclerView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                (resources.displayMetrics.heightPixels * 0.52f).toInt()
+                (resources.displayMetrics.heightPixels * 0.42f).toInt()
             )
             layoutManager = lm
             clipToPadding = false
@@ -1651,7 +1651,7 @@ class NowPlayingActivity : AppCompatActivity() {
             listFrame,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                (resources.displayMetrics.heightPixels * 0.52f).toInt()
+                (resources.displayMetrics.heightPixels * 0.42f).toInt()
             )
         )
 
@@ -1751,7 +1751,7 @@ class NowPlayingActivity : AppCompatActivity() {
             rv.scrollToPosition(if (at >= 0) at else 0)
         }
         dialog.setContentView(root)
-        expandSheetToFullWidth(dialog)
+        expandSheetToFullWidth(dialog, 0.9f)
         dialog.show()
     }
 

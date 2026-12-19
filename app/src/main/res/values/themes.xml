@@ -48,17 +48,6 @@
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
 
-    <!--
-      Only the wheel pickers use this. NumberPicker reads its digit colour out of the theme at
-      construction time and exposes no setter, so a wrapper theme is the only supported way to keep the
-      digits white on the black cards.
-    -->
-    <style name="PlayerWheelTheme" parent="@style/Theme.SonicPulse">
-        <item name="android:textColorPrimary">#FFFFFFFF</item>
-        <item name="android:textColor">#FFFFFFFF</item>
-        <item name="colorControlNormal">#66FFFFFF</item>
-    </style>
-
     <style name="Theme.SonicPulse.Starting" parent="Theme.SplashScreen">
         <item name="windowSplashScreenBackground">@color/bg_dark</item>
         <item name="windowSplashScreenAnimatedIcon">@drawable/ic_launcher_fg</item>
