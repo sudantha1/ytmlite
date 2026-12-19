@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?><!-- "New releases" / "Charts" entry cards at the top of Explore. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="82dp"
+    android:layout_margin="6dp"
+    android:background="@drawable/bg_glass_tile"
+    android:clickable="true"
+    android:focusable="true"
+    android:foreground="@drawable/fg_explore_ripple"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingStart="14dp"
+    android:paddingEnd="14dp">
+
+    <FrameLayout
+        android:layout_width="40dp"
+        android:layout_height="40dp"
+        android:background="@drawable/bg_glass_circle">
+
+        <ImageView
+            android:id="@+id/ivExploreHeroIcon"
+            android:layout_width="19dp"
+            android:layout_height="19dp"
+            android:layout_gravity="center"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_trending"
+            app:tint="@color/text_primary" />
+    </FrameLayout>
+
+    <TextView
+        android:id="@+id/tvExploreHeroLabel"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="12dp"
+        android:layout_weight="1"
+        android:ellipsize="end"
+        android:maxLines="2"
+        android:textColor="@color/text_primary"
+        android:textSize="15.5sp"
+        android:textStyle="bold" />
+</LinearLayout>

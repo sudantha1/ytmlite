@@ -116,6 +116,21 @@ data class HomeSection(
     val isSongList: Boolean = false
 )
 
+/** What an Explore tile points at, so the UI can pick a colour, an art card or a player action. */
+enum class ExploreKind { CATEGORY, ALBUM, PLAYLIST, ARTIST, VIDEO, SONG }
+
+data class ExploreCard(
+    val title: String,
+    val subtitle: String,
+    val browseId: String,
+    val params: String?,
+    val thumbnailUrl: String?,
+    val kind: ExploreKind,
+    val videoId: String? = null
+)
+
+data class ExploreShelf(val title: String, val cards: List<ExploreCard>)
+
 @Serializable
 data class HomePageData(
     val chips: List<HomeChip>,
@@ -195,20 +210,6 @@ private object SonicPulsePlayerConfigRepository : PlayerConfigRepository {
     override var cachedEtag: String
         get() = AccountPrefs.playerConfigRemoteEtag
         set(value) { AccountPrefs.playerConfigRemoteEtag = value }
-}
-
-/** Offline / signed-out fallback for the Search tab's Browse categories grid. */
-private val FALLBACK_BROWSE_CATEGORIES = listOf(
-    "Workout", "Chill", "Focus", "Party", "Romantic", "Sad",
-    "Sleep", "Commute", "Sinhala", "Bollywood", "Tamil hits", "Hip-hop"
-).map { name ->
-    BrowseCardItem(
-        browseId = "CATEGORY:$name",
-        title = name,
-        subtitle = "",
-        thumbnailUrl = null,
-        isAlbum = false
-    )
 }
 
 object SonicPulseEngine {
@@ -609,26 +610,138 @@ object SonicPulseEngine {
     }
 
     /**
-     * Mood/genre tiles for the Search tab's "Browse categories" grid. Titles are all the UI needs
-     * (tapping runs a search), so a partial parse still renders a usable grid; a fixed local list
-     * covers the signed-out / offline case where the moods page is not reachable.
+     * The Explore page: YouTube Music's own "New releases / For you / Moods & moments / Genres /
+     * Decades" shelves. `FEmusic_explore` is the real tab and carries artwork; `FEmusic_moods_and_genres`
+     * is the browse-all fallback used when the explore payload is unavailable in a region, so the
+     * tab always mirrors what YouTube currently publishes instead of a hard-coded list.
      */
-    suspend fun getBrowseCategories(): List<BrowseCardItem> = withContext(Dispatchers.IO) {
-        runCatching {
+    suspend fun getExplorePage(): List<ExploreShelf> = withContext(Dispatchers.IO) {
+        ensureVisitorDataIfNeeded()
+        listOf("FEmusic_explore", "FEmusic_moods_and_genres").firstNotNullOfOrNull { id ->
+            runCatching { browseExplore(id, null) }.getOrNull()?.takeIf { it.isNotEmpty() }
+        } ?: emptyList()
+    }
+
+    /** One category/section opened from Explore (mood tile, "New releases", "Charts", a genre…). */
+    suspend fun getExploreCategory(browseId: String, params: String?): List<ExploreShelf> =
+        withContext(Dispatchers.IO) {
             ensureVisitorDataIfNeeded()
-            val response = innerTube.browse(
-                YouTubeClient.WEB_REMIX,
-                browseId = "FEmusic_moods_and_genres",
-                setLogin = AccountPrefs.isLoggedIn()
-            )
-            if (!response.status.isSuccess()) return@runCatching emptyList()
-            val root = NetworkClient.sharedJson
-                .parseToJsonElement(response.bodyAsTextLimited(FEED_LIMIT_BYTES)).jsonObject
-            extractAllCollections(root, includeArtists = false)
-                .filter { !it.isAlbum && !it.isArtist && it.title.isNotBlank() }
-                .distinctBy { it.title.lowercase() }
-                .take(24)
-        }.getOrDefault(emptyList()).ifEmpty { FALLBACK_BROWSE_CATEGORIES }
+            runCatching { browseExplore(browseId, params) }.getOrDefault(emptyList())
+        }
+
+    private suspend fun browseExplore(browseId: String, params: String?): List<ExploreShelf> {
+        val response = innerTube.browse(
+            YouTubeClient.WEB_REMIX,
+            browseId = browseId,
+            params = params,
+            setLogin = AccountPrefs.isLoggedIn()
+        )
+        if (!response.status.isSuccess()) return emptyList()
+        val root = NetworkClient.sharedJson
+            .parseToJsonElement(response.bodyAsTextLimited(FEED_LIMIT_BYTES)).jsonObject
+        return parseExploreShelves(root)
+    }
+
+    private fun parseExploreShelves(root: JsonObject): List<ExploreShelf> {
+        val shelves = mutableListOf<ExploreShelf>()
+        findAllObjects(root, "musicCarouselShelfRenderer").forEach { shelf ->
+            val header = (shelf["header"] as? JsonObject)?.let { h ->
+                (h["musicCarouselShelfBasicHeaderRenderer"] as? JsonObject)
+                    ?: (h["musicImmersiveCarouselShelfBasicHeaderRenderer"] as? JsonObject)
+            }
+            val title = header?.get("title").runText().orEmpty().ifBlank { "Explore" }
+            val cards = mutableListOf<ExploreCard>()
+            findAllObjects(shelf, "musicTwoRowItemRenderer").forEach { obj ->
+                parseExploreTwoRow(obj)?.let(cards::add)
+            }
+            findAllObjects(shelf, "musicResponsiveListItemRenderer").forEach { obj ->
+                parseExploreListItem(obj)?.let(cards::add)
+            }
+            val unique = cards.distinctBy { "${it.browseId}|${it.videoId}|${it.title}" }
+                .filter { it.title.isNotBlank() }
+            if (unique.isNotEmpty()) shelves.add(ExploreShelf(title, unique.take(30)))
+        }
+        return shelves.filter { it.cards.isNotEmpty() }.take(14)
+    }
+
+    private fun parseExploreTwoRow(renderer: JsonObject): ExploreCard? {
+        val title = renderer["title"].runText()?.takeIf { it.isNotBlank() } ?: return null
+        val nav = renderer["navigationEndpoint"] as? JsonObject
+        val browse = nav?.get("browseEndpoint") as? JsonObject
+        val watch = nav?.get("watchEndpoint") as? JsonObject
+        val watchPlaylist = nav?.get("watchPlaylistEndpoint") as? JsonObject
+        val browseId = browse?.get("browseId").primitiveText().orEmpty()
+        val params = browse?.get("params").primitiveText()?.takeIf { it.isNotBlank() }
+        val pageType = (browse?.get("browseEndpointContextSupportedConfigs") as? JsonObject)
+            ?.get("browseEndpointContextMusicConfig")?.let { it as? JsonObject }
+            ?.get("pageType").primitiveText()
+        val videoId = watch?.get("videoId").primitiveText()
+        val kind = exploreKindOf(browseId, pageType, videoId, watchPlaylist != null) ?: return null
+        // A mood/genre tile has no artwork of its own; those render as coloured glass tiles.
+        if (kind == ExploreKind.ALBUM || kind == ExploreKind.PLAYLIST || kind == ExploreKind.ARTIST) {
+            if (browseId.isBlank()) return null
+        }
+        // Radio/watchPlaylist cards only expose a playlistId; VL-prefixed it is a normal browse id.
+        val resolvedBrowseId = browseId.ifBlank {
+            watchPlaylist?.get("playlistId").primitiveText()?.let { "VL$it" }.orEmpty()
+        }
+        if (resolvedBrowseId.isBlank() && videoId.isNullOrBlank()) return null
+        return ExploreCard(
+            title = title,
+            subtitle = renderer["subtitle"].runText().orEmpty(),
+            browseId = resolvedBrowseId,
+            params = params,
+            thumbnailUrl = extractThumbnailUrl(renderer)?.let { normalizeThumbnailUrl(it) },
+            kind = kind,
+            videoId = videoId
+        )
+    }
+
+    private fun parseExploreListItem(renderer: JsonObject): ExploreCard? {
+        val nav = renderer["navigationEndpoint"] as? JsonObject
+        val browse = nav?.get("browseEndpoint") as? JsonObject
+        val watch = nav?.get("watchEndpoint") as? JsonObject
+        val firstRun = (renderer["flexColumns"] as? JsonArray)?.getOrNull(0)
+            ?.let { (it as? JsonObject)?.get("musicResponsiveListItemFlexColumnRenderer") as? JsonObject }
+            ?.get("text")?.let { it as? JsonObject }
+            ?.get("runs")?.let { it as? JsonArray }
+            ?.getOrNull(0)?.let { it as? JsonObject }
+        val title = renderer["text"].runText()
+            ?: firstRun?.get("text").primitiveText()
+            ?: firstRun?.get("text").runText()
+            ?: return null
+        if (title.isBlank()) return null
+        val browseId = browse?.get("browseId").primitiveText().orEmpty()
+        val params = browse?.get("params").primitiveText()?.takeIf { it.isNotBlank() }
+        val videoId = watch?.get("videoId").primitiveText()
+        val kind = exploreKindOf(browseId, null, videoId, false) ?: return null
+        val subtitle = (renderer["secondaryText"] as? JsonObject).runText().orEmpty()
+        return ExploreCard(
+            title = title,
+            subtitle = subtitle,
+            browseId = browseId,
+            params = params,
+            thumbnailUrl = extractThumbnailUrl(renderer)?.let { normalizeThumbnailUrl(it) },
+            kind = kind,
+            videoId = videoId
+        )
+    }
+
+    private fun exploreKindOf(
+        browseId: String,
+        pageType: String?,
+        videoId: String?,
+        isWatchPlaylist: Boolean
+    ): ExploreKind? = when {
+        pageType == "MUSIC_PAGE_TYPE_ALBUM" || browseId.startsWith("MPRE") -> ExploreKind.ALBUM
+        pageType == "MUSIC_PAGE_TYPE_ARTIST" ||
+            (browseId.startsWith("UC") || browseId.startsWith("MPLAUC")) -> ExploreKind.ARTIST
+        pageType == "MUSIC_PAGE_TYPE_PLAYLIST" ||
+            browseId.startsWith("VL") || browseId.startsWith("RD") || isWatchPlaylist -> ExploreKind.PLAYLIST
+        browseId.startsWith("FEmusic_") || browseId.contains("moods_and_genres") ||
+            browseId.startsWith("RD") || (browseId.isNotBlank() && videoId == null) -> ExploreKind.CATEGORY
+        videoId != null -> ExploreKind.VIDEO
+        else -> null
     }
 
     suspend fun getLikedAlbums(): List<BrowseCardItem> = withContext(Dispatchers.IO) {

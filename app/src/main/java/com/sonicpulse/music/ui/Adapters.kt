@@ -1,6 +1,8 @@
 package com.sonicpulse.music.ui
 
 import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
@@ -23,6 +25,9 @@ import coil.transform.CircleCropTransformation
 import coil.transform.RoundedCornersTransformation
 import com.sonicpulse.music.R
 import com.sonicpulse.music.data.BrowseCardItem
+import com.sonicpulse.music.data.ExploreCard
+import com.sonicpulse.music.data.ExploreKind
+import com.sonicpulse.music.data.ExploreShelf
 import com.sonicpulse.music.data.HomeSection
 import com.sonicpulse.music.data.SearchResultItem
 import com.sonicpulse.music.data.SongItem
@@ -935,72 +940,152 @@ class LibraryAdapter(
     }
 }
 
-// ---- 6. Browse category tiles (Search tab) ----
+// ---- 6. Explore grid (New releases / Moods / Genres / Decades) ----
+
+/** Flattened Explore rows so one RecyclerView can mix headers, tiles and artwork. */
+sealed class ExploreRow {
+    data class Header(val title: String) : ExploreRow()
+    data class Hero(val card: ExploreCard) : ExploreRow()
+    data class Tile(val card: ExploreCard) : ExploreRow()
+    data class Art(val card: ExploreCard) : ExploreRow()
+}
 
 /**
- * Glass mood/genre tiles. Tiles are titles only (no browse params needed): tapping one runs a
- * search, which keeps signed-out users working and avoids a second detail surface.
+ * Two-column grid that mirrors YouTube Music's Explore tab: shelf titles spanning both columns,
+ * coloured mood/genre tiles and square artwork cards. Tile colours are derived from the title, so
+ * "Chill" keeps the same hue across refreshes and the grid stays balanced no matter how many
+ * categories YouTube publishes.
  */
-class BrowseCategoryAdapter(
-    private val onClick: (BrowseCardItem) -> Unit
-) : RecyclerView.Adapter<BrowseCategoryAdapter.CategoryVH>() {
+class ExploreAdapter(
+    private val onClick: (ExploreCard) -> Unit
+) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
-    private var items: List<BrowseCardItem> = emptyList()
+    private var rows: List<ExploreRow> = emptyList()
 
-    fun submit(list: List<BrowseCardItem>) {
-        items = list
+    fun submit(shelves: List<ExploreShelf>, heroes: List<ExploreCard> = emptyList()) {
+        val out = ArrayList<ExploreRow>(shelves.sumOf { it.cards.size + 1 } + heroes.size)
+        if (heroes.isNotEmpty()) {
+            heroes.forEach { out.add(ExploreRow.Hero(it)) }
+        }
+        shelves.forEach { shelf ->
+            if (shelf.cards.isEmpty()) return@forEach
+            out.add(ExploreRow.Header(shelf.title))
+            shelf.cards.forEach { card ->
+                val asTile = card.kind == ExploreKind.CATEGORY || card.thumbnailUrl.isNullOrBlank()
+                if (asTile) out.add(ExploreRow.Tile(card)) else out.add(ExploreRow.Art(card))
+            }
+        }
+        rows = out
         notifyDataSetChanged()
     }
 
-    class CategoryVH(itemView: View) : RecyclerView.ViewHolder(itemView) {
-        val name: TextView = itemView.findViewById(R.id.tvCategoryName)
-        val art: ImageView = itemView.findViewById(R.id.ivCategoryArt)
+    fun spanAt(position: Int): Int = if (rows.getOrNull(position) is ExploreRow.Header) 2 else 1
+
+    override fun getItemCount(): Int = rows.size
+
+    override fun getItemViewType(position: Int): Int = when (rows[position]) {
+        is ExploreRow.Header -> TYPE_HEADER
+        is ExploreRow.Hero -> TYPE_HERO
+        is ExploreRow.Tile -> TYPE_TILE
+        is ExploreRow.Art -> TYPE_ART
     }
 
-    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): CategoryVH = CategoryVH(
-        LayoutInflater.from(parent.context).inflate(R.layout.item_browse_category, parent, false)
-    )
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+        val inflater = LayoutInflater.from(parent.context)
+        return when (viewType) {
+            TYPE_HEADER -> HeaderVH(inflater.inflate(R.layout.item_explore_header, parent, false))
+            TYPE_HERO -> HeroVH(inflater.inflate(R.layout.item_explore_hero, parent, false))
+            TYPE_TILE -> TileVH(inflater.inflate(R.layout.item_explore_tile, parent, false))
+            else -> ArtVH(inflater.inflate(R.layout.item_explore_art, parent, false))
+        }
+    }
 
-    override fun getItemCount(): Int = items.size
-
-    override fun onBindViewHolder(holder: CategoryVH, position: Int) {
-        val card = items[position]
-        holder.name.text = card.title
-        val icon = TILE_ICONS[position % TILE_ICONS.size]
-        val context = holder.art.context
-        if (card.thumbnailUrl.isNullOrBlank()) {
-            holder.art.setBackgroundResource(R.drawable.bg_glass_circle)
-            holder.art.setPadding(dp(context, 7), dp(context, 7), dp(context, 7), dp(context, 7))
-            holder.art.imageTintList = ColorStateList.valueOf(
-                ContextCompat.getColor(context, R.color.text_secondary)
-            )
-            holder.art.setImageResource(icon)
-        } else {
-            holder.art.background = null
-            holder.art.setPadding(0, 0, 0, 0)
-            holder.art.imageTintList = null
-            holder.art.load(card.thumbnailUrl) {
-                size(96, 96)
-                crossfade(false)
-                transformations(CircleCropTransformation())
-                placeholder(icon)
-                error(icon)
+    override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+        val density = holder.itemView.resources.displayMetrics.density
+        when (val row = rows[position]) {
+            is ExploreRow.Header -> (holder as HeaderVH).title.text = row.title
+            is ExploreRow.Hero -> {
+                val h = holder as HeroVH
+                h.label.text = row.card.title
+                h.icon.setImageResource(heroIcon(row.card))
+                h.itemView.setOnClickListener { onClick(row.card) }
+            }
+            is ExploreRow.Tile -> {
+                val h = holder as TileVH
+                h.title.text = row.card.title
+                h.root.background = tileBackground(row.card.title, 20f * density)
+                h.root.setOnClickListener { onClick(row.card) }
+            }
+            is ExploreRow.Art -> {
+                val h = holder as ArtVH
+                h.title.text = row.card.title
+                val card = row.card
+                h.sub.text = card.subtitle.ifBlank {
+                    when (card.kind) {
+                        ExploreKind.ALBUM -> "Album"
+                        ExploreKind.PLAYLIST -> "Playlist"
+                        ExploreKind.ARTIST -> "Artist"
+                        ExploreKind.VIDEO -> "Video"
+                        ExploreKind.SONG -> "Song"
+                        ExploreKind.CATEGORY -> ""
+                    }
+                }
+                h.sub.visibility = if (h.sub.text.isNullOrBlank()) View.GONE else View.VISIBLE
+                h.art.load(card.thumbnailUrl) {
+                    size(320, 320)
+                    crossfade(true)
+                    transformations(RoundedCornersTransformation(16f))
+                    placeholder(R.drawable.bg_rounded)
+                    error(R.drawable.bg_rounded)
+                }
+                h.itemView.setOnClickListener { onClick(card) }
             }
         }
-        holder.itemView.setOnClickListener { onClick(card) }
     }
 
-    private fun dp(context: android.content.Context, value: Int): Int =
-        (value * context.resources.displayMetrics.density).toInt()
+    private fun heroIcon(card: ExploreCard): Int = when {
+        card.title.contains("chart", ignoreCase = true) -> R.drawable.ic_trending
+        card.title.contains("radio", ignoreCase = true) -> R.drawable.ic_queue
+        card.title.contains("video", ignoreCase = true) -> R.drawable.ic_play
+        else -> R.drawable.ic_music_note
+    }
+
+    private fun tileBackground(title: String, radius: Float): GradientDrawable {
+        var hash = 0
+        title.lowercase().forEach { hash = (hash * 31 + it.code) and 0x7FFFFFFF }
+        val hue = (hash % 360).toFloat()
+        val top = Color.HSVToColor(floatArrayOf(hue, 0.50f, 0.62f))
+        val bottom = Color.HSVToColor(floatArrayOf((hue + 8f) % 360f, 0.58f, 0.46f))
+        return GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(top, bottom)
+        ).apply { cornerRadius = radius }
+    }
+
+    class HeaderVH(view: View) : RecyclerView.ViewHolder(view) {
+        val title: TextView = view.findViewById(R.id.tvExploreShelfTitle)
+    }
+
+    class HeroVH(view: View) : RecyclerView.ViewHolder(view) {
+        val icon: ImageView = view.findViewById(R.id.ivExploreHeroIcon)
+        val label: TextView = view.findViewById(R.id.tvExploreHeroLabel)
+    }
+
+    class TileVH(view: View) : RecyclerView.ViewHolder(view) {
+        val root: View = view.findViewById(R.id.tileRoot)
+        val title: TextView = view.findViewById(R.id.tvExploreTileTitle)
+    }
+
+    class ArtVH(view: View) : RecyclerView.ViewHolder(view) {
+        val art: SquareImageView = view.findViewById(R.id.ivExploreArt)
+        val title: TextView = view.findViewById(R.id.tvExploreArtTitle)
+        val sub: TextView = view.findViewById(R.id.tvExploreArtSub)
+    }
 
     companion object {
-        private val TILE_ICONS = intArrayOf(
-            R.drawable.ic_music_note,
-            R.drawable.ic_trending,
-            R.drawable.ic_timer,
-            R.drawable.ic_queue,
-            R.drawable.ic_heart_outline,
-            R.drawable.ic_library
-        )
+        private const val TYPE_HEADER = 0
+        private const val TYPE_HERO = 1
+        private const val TYPE_TILE = 2
+        private const val TYPE_ART = 3
     }
 }

@@ -64,6 +64,9 @@ import com.metrolist.innertubex.extraction.AudioQuality
 import com.sonicpulse.music.data.AccountPrefs
 import com.sonicpulse.music.data.AuthManager
 import com.sonicpulse.music.data.BrowseCardItem
+import com.sonicpulse.music.data.ExploreCard
+import com.sonicpulse.music.data.ExploreKind
+import com.sonicpulse.music.data.ExploreShelf
 import com.sonicpulse.music.data.HomeChip
 import com.sonicpulse.music.data.HomePageData
 import com.sonicpulse.music.data.HomeSection
@@ -76,7 +79,7 @@ import com.sonicpulse.music.data.SonicPulseEngine
 import com.sonicpulse.music.player.DirectAudioCache
 import com.sonicpulse.music.player.PlaybackService
 import com.sonicpulse.music.ui.AppDialogs
-import com.sonicpulse.music.ui.BrowseCategoryAdapter
+import com.sonicpulse.music.ui.ExploreAdapter
 import com.sonicpulse.music.ui.ChipAdapter
 import com.sonicpulse.music.ui.HomeFeedAdapter
 import com.sonicpulse.music.ui.LibraryAdapter
@@ -98,7 +101,7 @@ import kotlinx.coroutines.withContext
 
 class MainActivity : AppCompatActivity() {
 
-    private enum class MainTab { HOME, SEARCH, LIBRARY }
+    private enum class MainTab { HOME, EXPLORE, LIBRARY, SEARCH }
     private enum class LibraryFilter(val label: String) {
         ALL("All"),
         PLAYLISTS("Playlists"),
@@ -189,10 +192,19 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnDockSearch: ImageButton
     private lateinit var tvHomeGreeting: TextView
     private lateinit var tvHomeSubtitle: TextView
-    private lateinit var lpBrowseCategories: LinearLayout
-    private lateinit var rvBrowseCategories: RecyclerView
-    private lateinit var browseCategoryAdapter: BrowseCategoryAdapter
-    private var browseCategoriesLoaded = false
+    private lateinit var exploreContainer: LinearLayout
+    private lateinit var tvExploreTitle: TextView
+    private lateinit var btnExploreBack: ImageView
+    private lateinit var progressExplore: ProgressBar
+    private lateinit var tvExploreStatus: TextView
+    private lateinit var rvExplore: RecyclerView
+    private lateinit var exploreAdapter: ExploreAdapter
+    private var exploreJob: Job? = null
+    private var exploreLoaded = false
+    private var exploreRootShelves: List<ExploreShelf> = emptyList()
+    private val exploreStack = ArrayDeque<ExploreCard>()
+    private val exploreShelfStack = ArrayDeque<List<ExploreShelf>>()
+    private var exploreLoadedAtMs = 0L
     private lateinit var ivMiniThumb: ImageView
     private lateinit var tvMiniTitle: TextView
     private lateinit var tvMiniArtist: TextView
@@ -434,8 +446,9 @@ class MainActivity : AppCompatActivity() {
         navBar = findViewById(R.id.navBar)
         navTabs = mapOf(
             MainTab.HOME to bindNavTab(R.id.navHome, R.drawable.ic_home, "Home"),
-            MainTab.SEARCH to bindNavTab(R.id.navSearch, R.drawable.ic_search, "Search"),
-            MainTab.LIBRARY to bindNavTab(R.id.navLibrary, R.drawable.ic_library, "Library")
+            MainTab.EXPLORE to bindNavTab(R.id.navExplore, R.drawable.ic_grid_view, "Explore"),
+            MainTab.LIBRARY to bindNavTab(R.id.navLibrary, R.drawable.ic_library, "Library"),
+            MainTab.SEARCH to bindNavTab(R.id.navSearch, R.drawable.ic_search, "Search")
         )
         miniDock = findViewById(R.id.miniDock)
         flDockTab = findViewById(R.id.flDockTab)
@@ -448,8 +461,12 @@ class MainActivity : AppCompatActivity() {
         btnDockSearch = findViewById(R.id.btnDockSearch)
         tvHomeGreeting = findViewById(R.id.tvHomeGreeting)
         tvHomeSubtitle = findViewById(R.id.tvHomeSubtitle)
-        lpBrowseCategories = findViewById(R.id.lpBrowseCategories)
-        rvBrowseCategories = findViewById(R.id.rvBrowseCategories)
+        exploreContainer = findViewById(R.id.exploreContainer)
+        tvExploreTitle = findViewById(R.id.tvExploreTitle)
+        btnExploreBack = findViewById(R.id.btnExploreBack)
+        progressExplore = findViewById(R.id.progressExplore)
+        tvExploreStatus = findViewById(R.id.tvExploreStatus)
+        rvExplore = findViewById(R.id.rvExplore)
 
         miniPlayer = findViewById(R.id.miniPlayer)
         ivMiniThumb = findViewById(R.id.ivMiniThumb)
@@ -484,6 +501,9 @@ class MainActivity : AppCompatActivity() {
         val backCallback = object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 when {
+                    currentTab == MainTab.EXPLORE && exploreStack.isNotEmpty() -> {
+                        popExploreCategory()
+                    }
                     currentTab == MainTab.LIBRARY && librarySearchBar.visibility == View.VISIBLE -> {
                         closeLibrarySearch()
                     }
@@ -616,6 +636,16 @@ class MainActivity : AppCompatActivity() {
         )
         libraryAdapter.isGridMode = AccountPrefs.libraryGridView
 
+        // Explore: 2 columns, shelf titles spanning both
+        exploreAdapter = ExploreAdapter { card -> onExploreCardClicked(card) }
+        val exploreLm = GridLayoutManager(this, 2)
+        exploreLm.spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
+            override fun getSpanSize(position: Int): Int = exploreAdapter.spanAt(position)
+        }
+        rvExplore.layoutManager = exploreLm
+        rvExplore.adapter = exploreAdapter
+        rvExplore.itemAnimator = null
+
         libraryGridLayoutManager = GridLayoutManager(this, 3).apply {
             spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
                 override fun getSpanSize(position: Int): Int =
@@ -661,11 +691,8 @@ class MainActivity : AppCompatActivity() {
                     suggestionJob?.cancel()
                     lastSearchQuery = ""
                     showRecentSearchesState()
-                } else {
-                    lpBrowseCategories.visibility = View.GONE
-                    if (query.trim() != lastSearchQuery) {
-                        triggerLiveSuggestions(query.trim())
-                    }
+                } else if (query.trim() != lastSearchQuery) {
+                    triggerLiveSuggestions(query.trim())
                 }
             }
             override fun afterTextChanged(s: Editable?) = Unit
@@ -798,10 +825,12 @@ class MainActivity : AppCompatActivity() {
 
         val targetView: View = when (tab) {
             MainTab.HOME -> homeContainer
+            MainTab.EXPLORE -> exploreContainer
             MainTab.SEARCH -> searchContainer
             MainTab.LIBRARY -> libraryContainer
         }
         homeContainer.visibility = if (tab == MainTab.HOME) View.VISIBLE else View.GONE
+        exploreContainer.visibility = if (tab == MainTab.EXPLORE) View.VISIBLE else View.GONE
         searchContainer.visibility = if (tab == MainTab.SEARCH) View.VISIBLE else View.GONE
         libraryContainer.visibility = if (tab == MainTab.LIBRARY) View.VISIBLE else View.GONE
 
@@ -813,8 +842,8 @@ class MainActivity : AppCompatActivity() {
                 updateGreeting()
                 if (!homeLoadedFromNetwork) loadHomeFeed(force = false)
             }
+            MainTab.EXPLORE -> loadExplore(force = false)
             MainTab.SEARCH -> {
-                maybeLoadBrowseCategories()
                 if (etSearch.text.isNullOrBlank()) {
                     showRecentSearchesState()
                 }
@@ -1037,8 +1066,6 @@ class MainActivity : AppCompatActivity() {
         recentHeaderRow.visibility = View.VISIBLE
         tvSearchHeaderLabel.text = if (AccountPrefs.isLoggedIn()) "Recent searches (Synced)" else "Recent searches"
         btnClearRecentSearches.visibility = View.VISIBLE
-        lpBrowseCategories.visibility = View.VISIBLE
-        maybeLoadBrowseCategories()
         loadRecentSearches(fetchRemote = true)
     }
 
@@ -1887,6 +1914,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupBottomNavActions() {
+        btnExploreBack.setOnClickListener { popExploreCategory() }
         // The docked player mirrors the expanded pill; performClick() keeps one code path.
         miniDock.setOnClickListener { openNowPlaying() }
         btnDockPlayPause.setOnClickListener { btnMiniPlayPause.performClick() }
@@ -1904,7 +1932,6 @@ class MainActivity : AppCompatActivity() {
             setDockCollapsed(false)
             scrollCurrentTabToTop()
         }
-        setupBrowseCategories()
     }
 
     private fun onNavTabTapped(tab: MainTab) {
@@ -1938,6 +1965,7 @@ class MainActivity : AppCompatActivity() {
         ivDockTab.setImageResource(
             when (currentTab) {
                 MainTab.HOME -> R.drawable.ic_home
+                MainTab.EXPLORE -> R.drawable.ic_grid_view
                 MainTab.SEARCH -> R.drawable.ic_search
                 MainTab.LIBRARY -> R.drawable.ic_library
             }
@@ -1947,6 +1975,7 @@ class MainActivity : AppCompatActivity() {
     private fun scrollCurrentTabToTop() {
         val rv = when (currentTab) {
             MainTab.HOME -> rvHomeFeed
+            MainTab.EXPLORE -> rvExplore
             MainTab.SEARCH ->
                 if (rvSearchResults.visibility == View.VISIBLE) rvSearchResults else rvRecentSearches
             MainTab.LIBRARY -> rvLibrary
@@ -2025,36 +2054,133 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun installDockCollapse() {
-        listOf(rvHomeFeed, rvSearchResults, rvRecentSearches, rvLibrary)
+        listOf(rvHomeFeed, rvExplore, rvSearchResults, rvRecentSearches, rvLibrary)
             .forEach { it.addOnScrollListener(dockScrollListener) }
     }
 
-    // ================= BROWSE CATEGORIES (Search tab) =================
+    // ================= EXPLORE TAB =================
 
-    private fun setupBrowseCategories() {
-        browseCategoryAdapter = BrowseCategoryAdapter { card ->
-            etSearch.setText("")
-            lastSearchQuery = ""
-            executeSearch(card.title, recordHistory = false)
-            // executeSearch swaps the list in; keep the grid hidden until the query is cleared.
-            lpBrowseCategories.visibility = View.GONE
+    /** Hero shortcuts, then YouTube Music's own shelves (cached for the session). */
+    private val exploreHeroes = listOf(
+        ExploreCard("New releases", "", "FEmusic_new_albums", null, null, ExploreKind.CATEGORY),
+        ExploreCard("Charts", "", "FEmusic_charts", null, null, ExploreKind.CATEGORY)
+    )
+
+    private fun loadExplore(force: Boolean) {
+        val stale = System.currentTimeMillis() - exploreLoadedAtMs > 30L * 60L * 1000L
+        if (exploreLoaded && !force && !stale) {
+            renderExplore()
+            return
         }
-        rvBrowseCategories.layoutManager = GridLayoutManager(this, 2)
-        rvBrowseCategories.adapter = browseCategoryAdapter
-        rvBrowseCategories.isNestedScrollingEnabled = false
+        if (exploreStack.isNotEmpty()) {
+            // Revalidating only makes sense on the Explore root.
+            renderExplore()
+            return
+        }
+        exploreJob?.cancel()
+        progressExplore.visibility = View.VISIBLE
+        tvExploreStatus.visibility = View.GONE
+        exploreJob = lifecycleScope.launch {
+            val shelves = withContext(Dispatchers.IO) {
+                runCatching { SonicPulseEngine.getExplorePage() }.getOrDefault(emptyList())
+            }
+            progressExplore.visibility = View.GONE
+            exploreRootShelves = shelves
+            exploreLoaded = true
+            exploreLoadedAtMs = System.currentTimeMillis()
+            if (shelves.isEmpty()) {
+                tvExploreStatus.text = "Explore is unavailable right now. Check the connection and reopen the tab."
+                tvExploreStatus.visibility = View.VISIBLE
+            }
+            renderExplore()
+        }
     }
 
-    private fun maybeLoadBrowseCategories() {
-        if (browseCategoriesLoaded) return
-        browseCategoriesLoaded = true
-        lifecycleScope.launch {
-            val cards = withContext(Dispatchers.IO) {
-                runCatching { SonicPulseEngine.getBrowseCategories() }.getOrDefault(emptyList())
+    private fun renderExplore() {
+        val inDetail = exploreStack.isNotEmpty()
+        exploreAdapter.submit(
+            shelves = if (inDetail) exploreShelfStack.lastOrNull().orEmpty() else exploreRootShelves,
+            heroes = if (inDetail) emptyList() else exploreHeroes
+        )
+        tvExploreTitle.text = exploreStack.lastOrNull()?.title ?: "Explore"
+        btnExploreBack.visibility = if (inDetail) View.VISIBLE else View.GONE
+        rvExplore.scrollToPosition(0)
+    }
+
+    private fun onExploreCardClicked(card: ExploreCard) {
+        when (card.kind) {
+            ExploreKind.CATEGORY -> openExploreCategory(card)
+            ExploreKind.ALBUM, ExploreKind.PLAYLIST, ExploreKind.ARTIST -> {
+                if (card.browseId.isBlank()) return
+                openCollectionSheet(
+                    BrowseCardItem(
+                        browseId = card.browseId,
+                        title = card.title,
+                        subtitle = card.subtitle,
+                        thumbnailUrl = card.thumbnailUrl,
+                        isAlbum = card.kind == ExploreKind.ALBUM,
+                        isArtist = card.kind == ExploreKind.ARTIST
+                    )
+                )
             }
-            browseCategoryAdapter.submit(cards)
-            lpBrowseCategories.visibility =
-                if (etSearch.text.isNullOrBlank() && currentTab == MainTab.SEARCH) View.VISIBLE else View.GONE
+            ExploreKind.VIDEO, ExploreKind.SONG -> {
+                val videoId = card.videoId?.takeIf { it.length == 11 } ?: return
+                playQueue(
+                    listOf(
+                        SongItem(
+                            videoId = videoId,
+                            title = card.title,
+                            artist = card.subtitle,
+                            url = "https://music.youtube.com/watch?v=$videoId",
+                            thumbnailUrl = card.thumbnailUrl,
+                            durationSec = 0L
+                        )
+                    ),
+                    0
+                )
+            }
         }
+    }
+
+    /** Drill into a mood/genre/decade page; the stack lets the back gesture unwind it. */
+    private fun openExploreCategory(card: ExploreCard) {
+        if (card.browseId.isBlank()) return
+        exploreStack.addLast(card)
+        exploreShelfStack.addLast(emptyList())
+        renderExplore()
+        progressExplore.visibility = View.VISIBLE
+        tvExploreStatus.visibility = View.GONE
+        exploreJob?.cancel()
+        exploreJob = lifecycleScope.launch {
+            val shelves = withContext(Dispatchers.IO) {
+                runCatching {
+                    SonicPulseEngine.getExploreCategory(card.browseId, card.params)
+                }.getOrDefault(emptyList())
+            }
+            // Ignore a late response for a category the user already backed out of.
+            if (exploreStack.lastOrNull()?.browseId != card.browseId) return@launch
+            progressExplore.visibility = View.GONE
+            if (shelves.isEmpty()) {
+                exploreStack.removeLastOrNull()
+                exploreShelfStack.removeLastOrNull()
+                tvExploreStatus.text = "Nothing came back for \"${card.title}\"."
+                tvExploreStatus.visibility = View.VISIBLE
+                renderExplore()
+                return@launch
+            }
+            exploreShelfStack.removeLast()
+            exploreShelfStack.addLast(shelves)
+            renderExplore()
+        }
+    }
+
+    private fun popExploreCategory() {
+        exploreJob?.cancel()
+        exploreStack.removeLastOrNull()
+        exploreShelfStack.removeLastOrNull()
+        tvExploreStatus.visibility = View.GONE
+        renderExplore()
+        if (exploreStack.isEmpty()) loadExplore(force = false)
     }
 
     // ================= TIME BASED GREETING =================
