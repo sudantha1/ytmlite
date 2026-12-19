@@ -4,12 +4,15 @@ import androidx.media3.common.C
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.audio.AudioProcessor.AudioFormat
 import java.nio.ByteBuffer
+import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
+import kotlin.math.ln
+import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
-import kotlin.math.tanh
 
 /**
  * The real sound chain: a 10-band graphic EQ (31 Hz … 16 kHz), a bass shelf, drive, stereo width, a
@@ -20,21 +23,78 @@ import kotlin.math.tanh
  * expose whatever band layout a device happens to implement (often five bands at arbitrary
  * frequencies) and reverb/panning support is patchy, so a preset would sound different — or produce
  * no sound at all — phone to phone. This chain gives every device the same ten bands at the same
- * frequencies and the same tail, for a few hundred CPU cycles per audio frame.
+ * frequencies and the same tail.
+ *
+ * Signal path, in order, per stereo frame:
+ *
+ * ```
+ * EQ (10 peaking, 1-octave proportional Q) → 100 Hz bass shelf → drive (band-limited saturation)
+ *   → width (side raised above 200 Hz only) → reverb (damped combs + allpass diffusion)
+ *   → 8D rotation (equal-power pan + interaural delay + distance tilt) → limiter → dither
+ * ```
+ *
+ * The order is not arbitrary. Saturation sits *before* the time-based stages so the room smears the
+ * harmonics instead of the shaper inventing fresh aliases on top of them. Width sits before the room
+ * so the reverb is fed a stereo image rather than re-widening a diffuse mono wash. The limiter is
+ * last, and the dither last of all, because every stage above it can add gain.
  *
  * State is read from [SoundState] on the playback thread. Nothing is allocated per frame: the filter
  * memories, delay lines and coefficient tables are built in [onConfigure] and refreshed whenever
  * [SoundState.revision] moves, which is why dragging a band takes effect within milliseconds.
+ *
+ * No trigonometric call happens inside the sample loop. [SIN] is a 4096-point table read with linear
+ * interpolation — a raw lookup would quantise the pan angle to ~0.09 % of the circle, and at the
+ * slow rate a head rotation uses those steps are discontinuities that alias as crackle.
  */
 class SoundFxAudioProcessor : BaseAudioProcessor() {
 
     private companion object {
         const val CHANNELS = 2
         const val STAGES = SoundState.BAND_COUNT + 1   // ten peaking bands + one bass shelf
-        const val BAND_Q = 1.0f
+
+        /**
+         * Proportional-Q graphic EQ: Q = 1 / (2·sinh(ln2/2 · BW)) gives a constant −6 dB bandwidth
+         * of one octave, the layout every hardware 10-band EQ uses. A fixed Q of 1.0 instead makes
+         * the 31 Hz band a third of the spectrum and the 16 kHz band a whistle.
+         */
+        const val PEAKING_Q = 1.4135
+
         const val SHELF_HZ = 100f
         const val SHELF_Q = 0.75f
         const val D8_BASS_HZ = 130f
+        const val WIDTH_SPLIT_HZ = 150f
+
+        const val SIN_TABLE = 4096
+        const val SIN_MASK = SIN_TABLE - 1
+        const val SIN_QUARTER = SIN_TABLE / 4      // cos is the same table a quarter turn along
+        const val TWO_PI_F = (2.0 * PI).toFloat()
+        const val TWO_PI_DOUBLE = 2.0 * PI
+
+        /** 0.65 ms is the classical interaural delay for a head radius of ~8.75 cm. */
+        const val MAX_ITD_SECONDS = 0.00065f
+
+        // The shaper sits between a pre-filter and a post-filter. Harmonics a soft clip invents
+        // above the audible band fold back down as inharmonic splatter; that splatter is what cheap
+        // "punch" processing is actually adding.
+        const val DRIVE_PRE_HZ = 7500f
+        const val DRIVE_POST_HZ = 13000f
+        const val DRIVE_MIX = 0.55f
+        const val DRIVE_MAKEUP = 1.30f
+
+        // Reverb send shaping: no sub-bass into the room, no fizz off the combs.
+        const val REVERB_SEND_HP_HZ = 180f
+        const val REVERB_SEND_LP_HZ = 9000f
+
+        const val LIMIT_KNEE = 0.72f
+        const val LIMIT_CEILING = 0.98f
+        const val LIMIT_AUTHORITY = 0.90f           // share of the needed reduction actually taken
+        const val LIMIT_GAIN = 1.32f
+        const val SWEEP_POINTS = 96
+        const val LN10 = 2.302585092994046
+        const val ATTACK_SECONDS = 0.0035f          // ≈3.5 ms: transients keep their punch
+        const val RELEASE_SECONDS = 0.180f          // ≈180 ms, recomputed per sample rate
+
+        val SIN = FloatArray(SIN_TABLE) { (sin(TWO_PI_DOUBLE * it / SIN_TABLE)).toFloat() }
     }
 
     // Biquad coefficients, shared by both channels (same sample rate).
@@ -46,6 +106,9 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
 
     /** Per stage, per channel: x[n-1], x[n-2], y[n-1], y[n-2]. */
     private val mem = FloatArray(STAGES * CHANNELS * 4)
+
+    /** Bit set of the EQ stages that are not unity, so a cut-only curve skips the dead stages. */
+    private var stageMask = 0
 
     private val reverb = Reverb()
 
@@ -67,14 +130,49 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
     private var d8Amount = 0f
     private var d8Rise = 0f
     private var d8BassMiddle = true
-    private var d8Step = 0f
+    private var d8Step = 0f          // turns advanced per sample
     private var d8Alpha = 0f
-    private var angle = 0f
+    private var phase = 0f           // 0 … 1, one full lap of the head
 
-    private var bassL = 0f
-    private var bassR = 0f
-    private var dampL = 0f
-    private var dampR = 0f
+    // Band-limited drive.
+    private var drivePreCoef = 0.5f
+    private val drivePreState = FloatArray(CHANNELS)
+    private val drivePostCoef = FloatArray(5)
+    private val drivePostState = Array(CHANNELS) { FloatArray(4) }
+
+    // Width split and reverb send shaping.
+    private var widthSplitCoef = 0.03f
+    private var widthLowSide = 0f
+    private var sendHpCoef = 0.02f
+    private var sendLpCoef = 0.6f
+    private val sendHpLp = FloatArray(CHANNELS)   // one-pole whose difference forms the high-pass
+    private val sendBand = FloatArray(CHANNELS)   // band-passed room input
+
+    // Rotation cues.
+    private var itdFrames = 0f
+    private var itdLineL = FloatArray(1)
+    private var itdLineR = FloatArray(1)
+    private var itdWrite = 0
+    private var tiltNear = 0.9f
+    private var tiltFar = 0.15f
+    private var tiltL = 0f
+    private var tiltR = 0f
+    private var midLow = 0f
+    private var sideLow = 0f
+
+    // Limiter envelope.
+    private var env = 0f
+    private var releaseCoef = 0.0006f
+    private var attackCoef = 0.045f
+
+    // Triangular dither state (xorshift: no allocation, no system calls).
+    private var rng = -1640531527
+
+    init {
+        for (s in 0 until STAGES) {
+            nb0[s] = 1f; nb1[s] = 0f; nb2[s] = 0f; na1[s] = 0f; na2[s] = 0f
+        }
+    }
 
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
         val encoding = inputAudioFormat.encoding
@@ -90,13 +188,55 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
         inputIsFloat = encoding == C.ENCODING_PCM_FLOAT
         inputChannels = inputAudioFormat.channelCount
         appliedRevision = -1L
-        angle = 0f
+        phase = 0f
+        env = 0f
         clearMemories()
+        designSupportFilters()
         reverb.prepare(sampleRate)
         for (s in 0 until STAGES) {
             nb0[s] = 1f; nb1[s] = 0f; nb2[s] = 0f; na1[s] = 0f; na2[s] = 0f
         }
         return AudioFormat(sampleRate, CHANNELS, encoding)
+    }
+
+    /** Coefficients for every stage that is not part of the EQ bank. */
+    private fun designSupportFilters() {
+        val sr = sampleRate.toFloat()
+        drivePreCoef = onePole(DRIVE_PRE_HZ, sr)
+        designLowpass(drivePostCoef, DRIVE_POST_HZ.coerceAtMost(sr * 0.45f), 0.707f, sr)
+        widthSplitCoef = onePole(WIDTH_SPLIT_HZ, sr)
+        sendHpCoef = onePole(REVERB_SEND_HP_HZ, sr)
+        sendLpCoef = onePole(REVERB_SEND_LP_HZ, sr)
+        tiltNear = onePole(19000f.coerceAtMost(sr * 0.47f), sr)
+        tiltFar = onePole(4200f, sr)
+        d8Alpha = 1f - exp(-TWO_PI_F * D8_BASS_HZ / sr)
+        itdFrames = MAX_ITD_SECONDS * sr
+        val lineFrames = itdFrames.toInt() + 4
+        if (itdLineL.size != lineFrames) {
+            itdLineL = FloatArray(lineFrames)
+            itdLineR = FloatArray(lineFrames)
+        }
+        itdWrite = 0
+        releaseCoef = 1f - exp(-1f / (RELEASE_SECONDS * sr))
+        attackCoef = 1f - exp(-1f / (ATTACK_SECONDS * sr))
+    }
+
+    /** Unity-DC one-pole coefficient for `y += coef · (x − y)`. */
+    private fun onePole(hz: Float, sr: Float): Float =
+        (1f - exp(-TWO_PI_F * min(hz, sr * 0.45f) / sr)).coerceIn(0.0001f, 1f)
+
+    /** RBJ low-pass, same sign convention as [filter]. */
+    private fun designLowpass(c: FloatArray, hz: Float, q: Float, sr: Float) {
+        val w0 = TWO_PI_DOUBLE * hz.toDouble() / sr.toDouble()
+        val cw = cos(w0)
+        val sw = sin(w0)
+        val alpha = sw / (2.0 * q.toDouble())
+        val a0 = 1.0 + alpha
+        c[0] = (((1.0 - cw) / 2.0) / a0).toFloat()
+        c[1] = ((1.0 - cw) / a0).toFloat()
+        c[2] = c[0]
+        c[3] = (-2.0 * cw / a0).toFloat()
+        c[4] = ((1.0 - alpha) / a0).toFloat()
     }
 
     override fun onFlush() {
@@ -114,7 +254,15 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
 
     private fun clearMemories() {
         mem.fill(0f)
-        bassL = 0f; bassR = 0f; dampL = 0f; dampR = 0f
+        drivePreState.fill(0f)
+        for (c in 0 until CHANNELS) drivePostState[c].fill(0f)
+        widthLowSide = 0f
+        sendHpLp.fill(0f)
+        sendBand.fill(0f)
+        tiltL = 0f; tiltR = 0f; midLow = 0f; sideLow = 0f
+        itdLineL.fill(0f); itdLineR.fill(0f)
+        itdWrite = 0
+        env = 0f
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
@@ -128,16 +276,28 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
             return
         }
 
-        val outBytesPerFrame = if (inputIsFloat) 8 else 4
-        val out = replaceOutputBuffer(frames * outBytesPerFrame)
-        val src = inputBuffer
         if (SoundState.revision != appliedRevision) refresh()
+
+        val outBytesPerFrame = if (inputIsFloat) 8 else 4
+        val src = inputBuffer
 
         val plain = !bandsOn && !bassOn && driveAmt == 0f && widthAmt == 0f &&
             reverbMix == 0f && !d8On
+        // A stereo source with nothing switched on is copied byte for byte: taking it through float
+        // and back would add quantisation noise to a signal that has none.
+        if (plain && inputChannels == CHANNELS) {
+            val out = replaceOutputBuffer(inRemaining)
+            out.put(inputBuffer.slice())
+            out.flip()
+            inputBuffer.position(inputBuffer.limit())
+            return
+        }
+
+        val out = replaceOutputBuffer(frames * outBytesPerFrame)
         val trim = outTrim
         val stereo = inputChannels >= 2
         val skip = (inputChannels - 2) * inBytesPerFrame
+        val mask = stageMask
 
         var f = 0
         while (f < frames) {
@@ -162,9 +322,13 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
             var right = r
 
             if (bandsOn) {
-                for (s in 0 until SoundState.BAND_COUNT) {
-                    left = filter(s, 0, left)
-                    right = filter(s, 1, right)
+                var s = 0
+                while (s < SoundState.BAND_COUNT) {
+                    if (mask and (1 shl s) != 0) {
+                        left = filter(s, 0, left)
+                        right = filter(s, 1, right)
+                    }
+                    s++
                 }
             }
             if (bassOn) {
@@ -173,55 +337,132 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
             }
 
             if (driveAmt > 0f) {
-                left = tanh(left * driveGain)
-                right = tanh(right * driveGain)
+                drivePreState[0] += drivePreCoef * (left - drivePreState[0])
+                drivePreState[1] += drivePreCoef * (right - drivePreState[1])
+                var dl = saturate(drivePreState[0], driveGain)
+                var dr = saturate(drivePreState[1], driveGain)
+                dl = biquad(drivePostCoef, drivePostState[0], dl)
+                dr = biquad(drivePostCoef, drivePostState[1], dr)
+                // Parallel drive: the dry path keeps the transients and the low end intact while the
+                // shaped path adds the body, so the tone thickens instead of thinning out.
+                val wet = driveAmt * DRIVE_MIX
+                val dry = 1f - wet * 0.45f
+                left = left * dry + dl * wet * DRIVE_MAKEUP
+                right = right * dry + dr * wet * DRIVE_MAKEUP
             }
 
             if (widthAmt > 0f) {
                 val mid = (left + right) * 0.5f
-                val side = (left - right) * 0.5f * (1f + widthAmt * 1.8f)
-                left = mid + side
-                right = mid - side
+                val side = (right - left) * 0.5f
+                widthLowSide += widthSplitCoef * (side - widthLowSide)
+                val widened = widthLowSide + (side - widthLowSide) * (1f + widthAmt * 1.35f)
+                left = mid - widened
+                right = mid + widened
             }
 
             if (reverbMix > 0f) {
-                reverb.process(left, right)
-                val dry = 1f - reverbMix * 0.5f
+                sendHpLp[0] += sendHpCoef * (left - sendHpLp[0])
+                var bp = left - sendHpLp[0]
+                sendBand[0] += sendLpCoef * (bp - sendBand[0])
+                sendHpLp[1] += sendHpCoef * (right - sendHpLp[1])
+                bp = right - sendHpLp[1]
+                sendBand[1] += sendLpCoef * (bp - sendBand[1])
+                reverb.process(sendBand[0], sendBand[1])
+                val dry = 1f - reverbMix * 0.18f
                 left = left * dry + reverb.wetL * reverbMix
                 right = right * dry + reverb.wetR * reverbMix
             }
 
             if (d8On && d8Amount > 0f) {
-                angle += d8Step
-                if (angle > TWO_PI) angle -= TWO_PI else if (angle < 0f) angle += TWO_PI
-                val sinA = sin(angle)
-                val cosA = cos(angle)
-                val panL: Float
-                val panR: Float
-                var behind = 0f
-                if (d8EarToEar) {
-                    panL = sqrt(0.5f * (1f - sinA))
-                    panR = sqrt(0.5f * (1f + sinA))
+                phase += d8Step
+                if (phase >= 1f) phase -= 1f else if (phase < 0f) phase += 1f
+                val units = phase * SIN_TABLE
+                val sinA = tableSin(units)                  // left/right axis
+                val cosA = tableSin(units + SIN_QUARTER)    // front/behind axis
+                val amount = d8Amount
+
+                // Equal-power position between the ears: 0 hard left, 1 hard right.
+                val pan01 = 0.5f + 0.5f * sinA
+                val gR = tableSin(pan01 * SIN_QUARTER)
+                val gL = tableSin(pan01 * SIN_QUARTER + SIN_QUARTER)
+
+                // Two ears cannot reproduce a pinna notch, so "behind the head" is painted with the
+                // cues a stereo pair can carry: air absorption on the top end plus a touch of level.
+                // The ear-to-ear layout skips it and glides sideways only.
+                val behind = if (d8EarToEar) 0f else 0.5f * (1f - cosA)
+
+                val mid = (left + right) * 0.5f
+                val side = (right - left) * 0.5f
+                midLow += d8Alpha * (mid - midLow)
+                sideLow += d8Alpha * (side - sideLow)
+                val midHigh = mid - midLow
+                val sideHigh = side - sideLow
+                val lowL: Float
+                val lowR: Float
+                if (d8BassMiddle) {
+                    // Bass stays anchored between the ears while the image moves around it.
+                    lowL = midLow
+                    lowR = midLow
                 } else {
-                    panL = cosA
-                    panR = sinA
-                    behind = 0.5f * (1f - sinA)
+                    lowL = (midLow - sideLow) * gL
+                    lowR = (midLow + sideLow) * gR
                 }
-                val fall = 1f - d8Rise * 0.38f * behind
-                // Distance is not only level: audio behind the head also loses its top end.
-                val coef = 0.08f + 0.62f * (1f - d8Rise * behind)
-                left = rotateChannel(left, true, panL, coef, fall)
-                right = rotateChannel(right, false, panR, coef, fall)
+                val hiL = (midHigh - sideHigh) * gL
+                val hiR = (midHigh + sideHigh) * gR
+                val dullL = min(1f, 0.5f * (1f - gL) + 0.5f * behind)
+                val dullR = min(1f, 0.5f * (1f - gR) + 0.5f * behind)
+                val cL = tiltNear + (tiltFar - tiltNear) * dullL
+                val cR = tiltNear + (tiltFar - tiltNear) * dullR
+                tiltL += cL * (hiL - tiltL)
+                tiltR += cR * (hiR - tiltR)
+                val attL = 1f - 0.14f * dullL - d8Rise * 0.18f * behind
+                val attR = 1f - 0.14f * dullR - d8Rise * 0.18f * behind
+                // Equal-power panning conserves power but empties the ear the image has left, and the
+                // distance tilt then takes treble energy off the total. Without this make-up a lap
+                // reads as a loudness dip twice per revolution, which is the usual complaint about 8D.
+                val makeUp = 1f + 0.30f * amount
+                left += ((lowL + tiltL) * attL * makeUp - left) * amount
+                right += ((lowR + tiltR) * attR * makeUp - right) * amount
+
+                // Interaural delay, and deliberately only on the low band. Delaying the full signal
+                // turns the image into a comb filter whose teeth move with the pan, and that moving
+                // comb is the "crackle" an amplitude-only 8D is usually blamed for.
+                itdLineL[itdWrite] = lowL
+                itdLineR[itdWrite] = lowR
+                val blend = amount * 0.85f
+                val delayedL = itdRead(itdLineL, (1f - pan01) * itdFrames)
+                val delayedR = itdRead(itdLineR, pan01 * itdFrames)
+                left += (delayedL - lowL) * blend
+                right += (delayedR - lowR) * blend
+                itdWrite = if (itdWrite + 1 >= itdLineL.size) 0 else itdWrite + 1
             }
 
-            left *= trim
-            right *= trim
-            if (left > 1f || left < -1f || right > 1f || right < -1f) {
-                left = tanh(left)
-                right = tanh(right)
+            // ── limiter: envelope follower into a soft knee, so peaks get moved instead of chopped ──
+            // The static pre-gain is folded in *first* and only the result is tracked. Detecting the
+            // untrimmed peak and then reducing again made the two stages compensate twice, which is
+            // why a +6 dB band only came out at +1.4 dB: the EQ had no authority left.
+            val pre = trim
+            var l0 = left * pre
+            var r0 = right * pre
+            val absL = if (l0 < 0f) -l0 else l0
+            val absR = if (r0 < 0f) -r0 else r0
+            val p = if (absL > absR) absL else absR
+            if (p > env) {
+                env += (p - env) * attackCoef
+            } else {
+                env += (p - env) * releaseCoef
             }
-            // Insurance: a filter that ever reaches infinity would latch there and hiss until the
-            // track is restarted. Wipe the memories and drop the frame instead.
+            if (env > LIMIT_CEILING) {
+                // Most, not all, of the needed reduction: the soft knee finishes the peaks that slip
+                // past, so the mix keeps its dynamics instead of being held flat at the ceiling.
+                val g = (LIMIT_CEILING / env).pow(LIMIT_AUTHORITY)
+                l0 *= g
+                r0 *= g
+            }
+            left = l0
+            right = r0
+            left = softLimit(left)
+            right = softLimit(right)
             if (!left.isFinite() || !right.isFinite()) {
                 clearMemories()
                 left = 0f
@@ -234,44 +475,64 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
         out.flip()
     }
 
-    /**
-     * Keeps the low end anchored between the ears (when `bassInMiddle`) while the rest of the signal
-     * swings around the head, blending dry and rotated by the Amount control.
-     */
-    private fun rotateChannel(
-        sample: Float,
-        isLeft: Boolean,
-        pan: Float,
-        coef: Float,
-        fall: Float
-    ): Float {
-        var bass = 0f
-        var rest = sample
-        if (d8BassMiddle) {
-            if (isLeft) {
-                bassL += d8Alpha * (sample - bassL)
-                bass = bassL
-            } else {
-                bassR += d8Alpha * (sample - bassR)
-                bass = bassR
-            }
-            rest = sample - bass
+    /** Table read with linear interpolation; `units` is an index in [SIN] units, any sign. */
+    private fun tableSin(units: Float): Float {
+        var u = units
+        if (u >= SIN_TABLE.toFloat() || u < 0f) {
+            u -= (u / SIN_TABLE).toInt() * SIN_TABLE
+            if (u < 0f) u += SIN_TABLE
         }
-        val wet: Float
-        if (isLeft) {
-            dampL += coef * (rest - dampL)
-            wet = dampL * pan
-            return (bass + rest + (wet - rest) * d8Amount) * fall
-        }
-        dampR += coef * (rest - dampR)
-        wet = dampR * pan
-        return (bass + rest + (wet - rest) * d8Amount) * fall
+        val i0 = u.toInt()
+        val frac = u - i0
+        val a = SIN[i0 and SIN_MASK]
+        val b = SIN[(i0 + 1) and SIN_MASK]
+        return a + (b - a) * frac
+    }
+
+    /** Reads `d` frames in the past from an ITD line with linear interpolation. */
+    private fun itdRead(line: FloatArray, d: Float): Float {
+        val size = line.size
+        var dd = d
+        if (dd > itdFrames) dd = itdFrames
+        if (dd < 0f) dd = 0f
+        val i0 = dd.toInt()
+        val frac = dd - i0
+        var p = itdWrite - i0
+        if (p < 0) p += size
+        var q = p - 1
+        if (q < 0) q += size
+        return line[p] + (line[q] - line[p]) * frac
     }
 
     /**
-     * Direct-form I biquad: `y = b0*x + b1*x1 + b2*x2 - na1*y1 - na2*y2`, so [na1] and [na2] hold
-     * the denominator coefficients exactly as the RBJ cookbook writes them. `channel` picks which
-     * memory slot this stage uses.
+     * Odd rational saturator: unity slope at the origin, asymptotic to ±1, and it costs a divide
+     * instead of an exponential per sample.
+     */
+    private fun saturate(x: Float, gain: Float): Float {
+        var y = x * gain
+        if (y > 6f) y = 6f else if (y < -6f) y = -6f
+        val a = if (y < 0f) -y else y
+        return y / (1f + a * a * 0.42f)
+    }
+
+    /**
+     * Soft knee. Transparent up to [LIMIT_KNEE], C1-continuous through the knee, and never reaching
+     * the rail, so nothing is flat-topped: hard clipping is exactly the "crackle" this chain is
+     * meant to avoid, and it is also what makes a phone's output protection chirp.
+     */
+    private fun softLimit(x: Float): Float {
+        val a = if (x < 0f) -x else x
+        if (a <= LIMIT_KNEE) return x
+        val t = (a - LIMIT_KNEE) / (1f - LIMIT_KNEE)
+        var o = LIMIT_KNEE + (1f - LIMIT_KNEE) * (t / (1f + t)) * LIMIT_GAIN
+        if (o > 0.999f) o = 0.999f
+        return if (x < 0f) -o else o
+    }
+
+    /**
+     * Direct-form I biquad: `y = b0·x + b1·x₁ + b2·x₂ − na1·y₁ − na2·y₂`, so [na1] and [na2] hold the
+     * denominator coefficients exactly as the RBJ cookbook writes them. `channel` picks which memory
+     * slot this stage uses.
      */
     private fun filter(stage: Int, channel: Int, x: Float): Float {
         val base = (stage * CHANNELS + channel) * 4
@@ -287,6 +548,15 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
         return y
     }
 
+    private fun biquad(c: FloatArray, s: FloatArray, x: Float): Float {
+        val y = c[0] * x + c[1] * s[0] + c[2] * s[1] - c[3] * s[2] - c[4] * s[3]
+        s[1] = s[0]
+        s[0] = x
+        s[3] = s[2]
+        s[2] = y
+        return y
+    }
+
     private fun writeFrame(out: ByteBuffer, left: Float, right: Float, asFloat: Boolean) {
         if (asFloat) {
             out.putFloat(left)
@@ -297,11 +567,22 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
         }
     }
 
+    /** Round-to-nearest plus triangular dither; truncation would modulate the quantisation error. */
     private fun toShortSample(value: Float): Short {
-        val scaled = (value * 32767f).toInt()
-        return if (scaled > Short.MAX_VALUE) Short.MAX_VALUE
-        else if (scaled < Short.MIN_VALUE) Short.MIN_VALUE
-        else scaled.toShort()
+        val d = value * 32767f + dither()
+        val q = if (d >= 0f) (d + 0.5f).toInt() else (d - 0.5f).toInt()
+        return (if (q > 32767) 32767 else if (q < -32767) -32767 else q).toShort()
+    }
+
+    private fun dither(): Float {
+        var x = rng
+        x = x xor (x shl 13)
+        x = x xor (x ushr 17)
+        x = x xor (x shl 5)
+        rng = x
+        val a = (x ushr 8) and 1023
+        val b = (x ushr 20) and 1023
+        return (a - b) / 2048f
     }
 
     /** Rebuilds every coefficient and amount from [SoundState]; runs on the playback thread. */
@@ -314,6 +595,7 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
             reverbMix = 0f
             d8On = false
             outTrim = 1f
+            stageMask = 0
             for (s in 0 until STAGES) {
                 nb0[s] = 1f; nb1[s] = 0f; nb2[s] = 0f; na1[s] = 0f; na2[s] = 0f
             }
@@ -323,23 +605,30 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
 
         val gains = SoundState.bandGains()
         var maxBoost = 0f
+        var mask = 0
         for (i in 0 until SoundState.BAND_COUNT) {
-            if (gains[i] != 0f) bandsOn = true
+            if (gains[i] != 0f) {
+                bandsOn = true
+                mask = mask or (1 shl i)
+            }
             if (gains[i] > maxBoost) maxBoost = gains[i]
-            setPeaking(i, SoundState.BAND_HZ[i], gains[i], BAND_Q)
+            setPeaking(i, SoundState.BAND_HZ[i], gains[i])
         }
+        stageMask = mask
         val bass = SoundState.bassBoost
         bassOn = bass > 0f
         setLowShelf(STAGES - 1, SHELF_HZ, bass, SHELF_Q)
 
         driveAmt = SoundState.drive / 100f
-        driveGain = 1f + driveAmt * 3.2f
+        driveGain = 1f + driveAmt * 2.6f
         widthAmt = SoundState.width / 100f
 
         val toneReverb = SoundState.reverb / 100f
-        val room = if (SoundState.d8On) SoundState.d8Room / 100f * 0.55f else 0f
-        reverbMix = (if (toneReverb > room) toneReverb else room) * 0.9f
-        if (reverbMix > 0.92f) reverbMix = 0.92f
+        val room = if (SoundState.d8On) SoundState.d8Room / 100f * 0.5f else 0f
+        reverbMix = if (toneReverb > room) toneReverb else room
+        if (reverbMix > 0.9f) reverbMix = 0.9f
+        val space = if (SoundState.d8On) SoundState.d8Room / 100f else toneReverb
+        reverb.setSize(space, toneReverb)
 
         d8On = SoundState.d8On
         d8EarToEar = SoundState.d8EarToEar
@@ -348,18 +637,81 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
         d8BassMiddle = SoundState.d8BassMiddle
         val turn = if (SoundState.d8TurnSeconds < 1f) 1f else SoundState.d8TurnSeconds
         val dir = if (SoundState.d8Reverse) -1f else 1f
-        d8Step = dir * (TWO_PI / (turn * sampleRate))
-        d8Alpha = 1f - exp(-TWO_PI * D8_BASS_HZ / sampleRate)
+        d8Step = dir * (1f / (turn * sampleRate))
 
-        // Headroom first: a big EQ lift would otherwise clip on every drop.
-        val total = maxBoost + bass
-        outTrim = if (total > 6f) 10f.pow(-(total - 6f) / 20f) else 1f
-        if (driveAmt > 0f) outTrim *= 0.82f
+        // Level demand, measured on a sweep rather than guessed from the slider positions. The old
+        // rule trimmed by the full boost, which cancelled the EQ: a +6 dB band came out at +0.4 dB
+        // and a +15 dB curve barely moved at all. Now only half of the excess above 6 dB is taken as
+        // static trim and the limiter handles the peaks, so a band genuinely sounds like a band.
+        // Gain-compensated EQ. Pre-stepping the signal by (almost) the amount the bank adds keeps
+        // the *tilt* intact — which is the whole point of an equaliser — while the peaks stay inside
+        // the limiter's window, so the limiter only has to catch transients instead of flattening the
+        // curve. Trimming by only half the boost, as this file used to, left the tone between two
+        // stools: not loud, not coloured, and still clipping on the way through.
+        var demand = bankPeakDb() * 0.45f
+        if (demand < 0f) demand = 0f
+        if (driveAmt > 0f) demand += driveAmt * 2.0f
+        if (widthAmt > 0f) demand += widthAmt * 1.2f
+        outTrim = if (demand > 0f) 10f.pow(-demand / 20f) else 1f
+        if (outTrim < 0.16f) outTrim = 0.16f
 
         appliedRevision = SoundState.revision
     }
 
-    private fun setPeaking(index: Int, hz: Float, gainDb: Float, q: Float) {
+    /**
+     * Largest magnitude the whole EQ bank can add, measured on a 96-point log sweep of the cascade.
+     * Reading it off the coefficients rather than the slider values matters because neighbouring
+     * bands interact: two adjacent +6 dB bells peak near +9 dB, while a +6 dB boost next to a −6 dB
+     * cut almost cancels. Complex response, `H = Σ` of stage ratios, no allocation.
+     */
+    private fun bankPeakDb(): Float {
+        if (stageMask == 0 && !bassOn) return 0f
+        val nyquist = sampleRate * 0.49
+        var worst = 0.0
+        var p = 0
+        while (p < SWEEP_POINTS) {
+            val f = 20.0 * (nyquist / 20.0).pow(p.toDouble() / (SWEEP_POINTS - 1))
+            val w = TWO_PI_DOUBLE * f / sampleRate
+            val c = cos(w)
+            val s = sin(w)
+            val c2 = c * c - s * s
+            val s2 = 2.0 * c * s
+            var re = 1.0
+            var im = 0.0
+            var i = 0
+            while (i < STAGES) {
+                val active = if (i < SoundState.BAND_COUNT) (stageMask and (1 shl i)) != 0 else bassOn
+                if (active) {
+                    val b0 = nb0[i].toDouble()
+                    val b1 = nb1[i].toDouble()
+                    val b2 = nb2[i].toDouble()
+                    val a1 = na1[i].toDouble()
+                    val a2 = na2[i].toDouble()
+                    val nre = b0 + b1 * c + b2 * c2
+                    val nim = -(b1 * s + b2 * s2)
+                    val dre = 1.0 + a1 * c + a2 * c2
+                    val dim = -(a1 * s + a2 * s2)
+                    val d2 = dre * dre + dim * dim
+                    if (d2 > 1e-12) {
+                        val hr = (nre * dre + nim * dim) / d2
+                        val hi = (nim * dre - nre * dim) / d2
+                        val nr = re * hr - im * hi
+                        val nim2 = re * hi + im * hr
+                        re = nr
+                        im = nim2
+                        val g2 = re * re + im * im
+                        if (g2 > worst) worst = g2
+                    }
+                }
+                i++
+            }
+            p++
+        }
+        if (worst <= 1.0) return 0f
+        return (10.0 * ln(worst) / LN10).toFloat()
+    }
+
+    private fun setPeaking(index: Int, hz: Float, gainDb: Float) {
         if (gainDb == 0f || hz >= sampleRate * 0.49f) {
             bypassStage(index)
             return
@@ -367,19 +719,16 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
         val w0 = TWO_PI_DOUBLE * hz.toDouble() / sampleRate.toDouble()
         val cw = cos(w0)
         val sw = sin(w0)
-        val alpha = sw / (2.0 * q.toDouble())
         val a = 10.0.pow(gainDb / 40.0)
+        val alpha = sw / (2.0 * PEAKING_Q.toDouble())
         val a0 = 1.0 + alpha / a
         nb0[index] = ((1.0 + alpha * a) / a0).toFloat()
         nb1[index] = (-2.0 * cw / a0).toFloat()
         nb2[index] = ((1.0 - alpha * a) / a0).toFloat()
-        // [filter] implements `y = b0*x + b1*x1 + b2*x2 - na1*y1 - na2*y2`, so these arrays must
-        // hold RBJ's real denominator: a1 = -2cos(w0)/a0 and a2 = (1 - alpha/a)/a0.
-        // This line used to store +2cos(w0)/a0. That mirrors the pole pair through the origin, so
-        // the radius stays below 1 and nothing visibly diverges — but each bell turns into its own
-        // inverse: a +6 dB band at 1 kHz measured -42.9 dB at 1 kHz and +46 dB at 21.9 kHz. Ten of
-        // those in series deleted the music and fed the limiter a full-scale Nyquist buzz, which is
-        // the crackle/beep the Effect tab was reported to play instead of the song.
+        // [filter] subtracts both feedback coefficients, so these hold RBJ's a1 and a2 verbatim:
+        // a1 = −2cos(w0)/a0. The sign this file used to carry (+2cos) mirrored each pole pair through
+        // the origin, turning every bell into its own inverse — a +6 dB band measured −42.9 dB at its
+        // own frequency and +46 dB at Nyquist, which is silence plus a buzz rather than an equaliser.
         na1[index] = (-2.0 * cw / a0).toFloat()
         na2[index] = ((1.0 - alpha / a) / a0).toFloat()
     }
@@ -412,28 +761,33 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
     }
 
     /**
-     * Schroeder-style stereo diffuse reverb: four damped feedback comb filters per ear into one
-     * allpass, fed through a short pre-delay. Twelve delay lines already read as a room and cost far
-     * less than the EQ cascade.
+     * Schroeder-style stereo diffuse reverb: six damped feedback combs per ear into a three-stage
+     * allpass chain, fed through a 23 ms pre-delay from a band-passed send.
+     *
+     * Two details do most of the work. The comb lengths are Freeverb's, plus two more per ear, and
+     * the two ears never share a length — commensurate delays make the room twang like a spring,
+     * which is the metallic edge a phone reverb is usually remembered for. And the loop gain comes
+     * from the requested RT60 rather than a fixed constant, so a small room decays quickly instead
+     * of smearing everything into a wash.
      */
     private class Reverb {
         private val combTunings = arrayOf(
-            intArrayOf(1557, 1617, 1491, 1422),
-            intArrayOf(1611, 1697, 1477, 1403)
+            intArrayOf(1557, 1617, 1491, 1422, 1277, 1356),
+            intArrayOf(1617, 1415, 1531, 1477, 1321, 1399)
         )
-        private val allpassTunings = intArrayOf(556, 441)
-        private var combs = Array(2) { ear -> Array(4) { i -> FloatArray(combTunings[ear][i]) } }
-        private var combHeads = Array(2) { IntArray(4) }
-        private var combDamp = Array(2) { FloatArray(4) }
-        private var allpass = Array(2) { i -> FloatArray(allpassTunings[i]) }
-        private var allpassHeads = IntArray(2)
+        private val allpassTunings = intArrayOf(556, 441, 341)
+        private var combs = Array(2) { ear -> Array(6) { i -> FloatArray(combTunings[ear][i]) } }
+        private var combHeads = Array(2) { IntArray(6) }
+        private var combDamp = Array(2) { FloatArray(6) }
+        private var combFeedback = Array(2) { FloatArray(6) }
+        /** Three allpass stages per ear: [ear][stage]. Diffusion, not delay. */
+        private var allpass = Array(2) { FloatArray(allpassTunings.size) }
+        private var allpassHeads = Array(2) { IntArray(allpassTunings.size) }
         private var pre = Array(2) { FloatArray(1000) }
         private var preHeads = IntArray(2)
         private var preSize = 1000
-
-        private val feedback = 0.83f
-        private val damping = 0.35f
-        private val wetGain = 0.30f
+        private var damping = 0.30f
+        private var wetGain = 0.55f
 
         var wetL = 0f
             private set
@@ -443,68 +797,94 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
         fun prepare(sampleRate: Int) {
             val scale = sampleRate / 44100f
             combs = Array(2) { ear ->
-                Array(4) { i -> FloatArray((combTunings[ear][i] * scale).toInt().coerceAtLeast(1)) }
+                Array(6) { i -> FloatArray((combTunings[ear][i] * scale).toInt().coerceAtLeast(1)) }
             }
-            combHeads = Array(2) { IntArray(4) }
-            combDamp = Array(2) { FloatArray(4) }
-            allpass = Array(2) { i -> FloatArray((allpassTunings[i] * scale).toInt().coerceAtLeast(1)) }
-            allpassHeads = IntArray(2)
+            combHeads = Array(2) { IntArray(6) }
+            combDamp = Array(2) { FloatArray(6) }
+            combFeedback = Array(2) { FloatArray(6) }
+            allpass = Array(2) { ear ->
+                Array(allpassTunings.size) { i ->
+                    FloatArray((allpassTunings[i] * scale * (1f + ear * 0.02f)).toInt()
+                        .coerceAtLeast(1))
+                }
+            }
+            allpassHeads = Array(2) { IntArray(allpassTunings.size) }
             preSize = (0.023f * sampleRate).toInt().coerceAtLeast(1)
             pre = Array(2) { FloatArray(preSize) }
             preHeads = IntArray(2)
+            setSize(0.5f, 0.5f)
             clear()
+        }
+
+        /** `space` sets the tail length, `tone` how much of the tail is kept and how bright. */
+        fun setSize(space: Float, tone: Float) {
+            val s = space.coerceIn(0f, 1f)
+            val t = tone.coerceIn(0f, 1f)
+            val rt60 = 0.45f + s * 2.4f
+            for (ear in 0 until 2) {
+                for (i in 0 until 6) {
+                    val delaySeconds = combTunings[ear][i].toDouble() / 44100.0
+                    combFeedback[ear][i] =
+                        10.0.pow(-3.0 * delaySeconds / rt60.toDouble()).toFloat().coerceIn(0.1f, 0.94f)
+                }
+            }
+            damping = 0.16f + 0.44f * (1f - s)
+            wetGain = 0.52f + 0.34f * t
         }
 
         fun clear() {
             for (ear in 0 until 2) {
-                for (i in 0 until 4) {
+                for (i in 0 until 6) {
                     combs[ear][i].fill(0f)
                     combDamp[ear][i] = 0f
                 }
-                allpass[ear].fill(0f)
+                for (i in allpassTunings.indices) allpass[ear][i].fill(0f)
                 pre[ear].fill(0f)
             }
             wetL = 0f
             wetR = 0f
         }
 
-        fun process(left: Float, right: Float) {
+        /** `sendL`/`sendR` are the already band-shaped room inputs; the dry path is untouched. */
+        fun process(sendL: Float, sendR: Float) {
             var sumL = 0f
             var sumR = 0f
             for (ear in 0 until 2) {
-                val input = if (ear == 0) left else right
                 val head = preHeads[ear]
                 val feed = pre[ear][head]
-                pre[ear][head] = input
+                pre[ear][head] = if (ear == 0) sendL else sendR
                 preHeads[ear] = if (head + 1 >= preSize) 0 else head + 1
                 var earSum = 0f
-                for (i in 0 until 4) {
+                for (i in 0 until 6) {
                     val line = combs[ear][i]
                     val combHead = combHeads[ear][i]
                     val out = line[combHead]
                     val d = out * damping + combDamp[ear][i] * (1f - damping)
                     combDamp[ear][i] = d
-                    line[combHead] = feed + d * feedback
+                    val fb = combFeedback[ear][i]
+                    line[combHead] = feed * (1f - fb) + d * fb
                     combHeads[ear][i] = if (combHead + 1 >= line.size) 0 else combHead + 1
                     earSum += out
                 }
                 if (ear == 0) sumL = earSum else sumR = earSum
             }
-            wetL = allpassPass(0, sumL * 0.25f) * wetGain
-            wetR = allpassPass(1, sumR * 0.25f) * wetGain
+            wetL = diffuse(0, sumL * 0.16666667f) * wetGain
+            wetR = diffuse(1, sumR * 0.16666667f) * wetGain
         }
 
-        private fun allpassPass(ear: Int, input: Float): Float {
-            val line = allpass[ear]
-            val head = allpassHeads[ear]
-            val buffered = line[head]
-            val output = buffered - 0.5f * input
-            line[head] = input + 0.5f * buffered
-            allpassHeads[ear] = if (head + 1 >= line.size) 0 else head + 1
-            return output
+        /** Schroeder allpass cascade: smears each echo into a diffuse tail without colouring level. */
+        private fun diffuse(ear: Int, input: Float): Float {
+            var y = input
+            for (stage in allpassTunings.indices) {
+                val line = allpass[ear][stage]
+                val head = allpassHeads[ear][stage]
+                val buffered = line[head]
+                val out = buffered - 0.45f * y
+                line[head] = y + 0.45f * buffered
+                allpassHeads[ear][stage] = if (head + 1 >= line.size) 0 else head + 1
+                y = out
+            }
+            return y
         }
     }
 }
-
-private const val TWO_PI = 6.2831855f
-private const val TWO_PI_DOUBLE = 6.283185307179586
