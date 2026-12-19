@@ -234,8 +234,10 @@ class NowPlayingActivity : AppCompatActivity() {
                 paintToggle(actionSleepTimer, ivSleepTimer, running)
                 if (running) {
                     tvSleepBadge.visibility = View.VISIBLE
+                    // Ceiled, so a timer that has 40 seconds left still reads 1m rather than 0m, and
+                    // one that is a round 30:00 does not round up to 31m.
                     tvSleepBadge.text = if (remaining == -1L) "End"
-                    else "${(remaining / 60_000L) + 1L}m"
+                    else "${(remaining + 59_999L) / 60_000L}m"
                     tvSleepBadge.setTextColor(ambientAccent)
                 } else {
                     tvSleepBadge.text = ""
