@@ -10,8 +10,8 @@ import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
-import com.sonicpulse.music.MainActivity
 import com.sonicpulse.music.R
+import com.sonicpulse.music.ui.DownloadsActivity
 import com.sonicpulse.music.data.DownloadFormat
 import com.sonicpulse.music.data.DownloadState
 import com.sonicpulse.music.data.DownloadStore
@@ -98,8 +98,14 @@ object DownloadNotifier {
         return PendingIntent.getService(context, requestId, intent, flags())
     }
 
+    /**
+     * Every notification opens the Downloads page itself.
+     *
+     * Routing through MainActivity and asking it to notice a magic uri meant two files had to agree on one
+     * string, and a tap that landed on the home tab read as a broken notification.
+     */
     private fun openDownloadsIntent(context: Context, requestId: Int): PendingIntent {
-        val intent = Intent(context, MainActivity::class.java).apply {
+        val intent = Intent(context, DownloadsActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             data = Uri.parse(DEEP_LINK_DOWNLOADS)
         }

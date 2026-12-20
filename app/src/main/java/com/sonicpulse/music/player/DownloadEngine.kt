@@ -569,12 +569,19 @@ object DownloadEngine {
     ): Boolean {
         val display = safeDisplayName(task, extension)
         val cover = runCatching { fetchArtBytes(task.artUrl) }.getOrNull()
-        val payload = if (extension == ".mp3" && cover != null) {
-            runCatching { Id3Tagger.withCover(staged, task, cover) }.getOrNull() ?: staged
-        } else {
-            staged
+        // A progressive stream is bare audio: no title, no artist, no artwork. Without a tag the file in
+        // Music/SonicPulse is an untitled clip to every other app on the phone, which is exactly what the
+        // user means by "the saved song must have its cover art and artist". Each container gets its own
+        // writer — ID3v2 for MP3, udta/ilst with a covr atom for MP4 — and a failure falls back to the
+        // untagged bytes rather than losing a finished download.
+        val tagged: File? = if (cover == null || cover.isEmpty()) null else when (extension) {
+            ".mp3" -> runCatching { Id3Tagger.withCover(staged, task, cover) }.getOrNull()
+            ".m4a" -> runCatching { Mp4Tagger.withTags(staged, task, cover) }.getOrNull()
+            else -> null
         }
+        val payload = tagged ?: staged
         var keptPrivate = false
+        val publishedBytes = if (payload.isFile) payload.length() else sizeBytes
         val stored: String? = try {
             if (Build.VERSION.SDK_INT >= 29) {
                 publishThroughMediaStore(display, mimeCandidates(extension, mime), task, payload)
@@ -600,7 +607,7 @@ object DownloadEngine {
         // file_name stays the staging name so cleanup can always find the bytes, even if the display
         // title had to be altered for the filesystem.
         store.markDone(
-            videoId, stored, "$videoId$extension", sizeBytes,
+            videoId, stored, "$videoId$extension", publishedBytes,
             if (keptPrivate) "kept inside SonicPulse storage" else null
         )
         return true

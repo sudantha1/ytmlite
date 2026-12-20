@@ -78,7 +78,6 @@ import com.sonicpulse.music.data.SongItem
 import com.sonicpulse.music.data.SonicPulseEngine
 import com.sonicpulse.music.player.DirectAudioCache
 import com.sonicpulse.music.player.SoundState
-import com.sonicpulse.music.player.DownloadNotifier
 import com.sonicpulse.music.player.PlaybackService
 import com.sonicpulse.music.ui.AppDialogs
 import com.sonicpulse.music.ui.startMarqueeOnOverflow
@@ -95,9 +94,8 @@ import com.sonicpulse.music.ui.SettingsActivity
 import com.sonicpulse.music.data.DownloadFormat
 import com.sonicpulse.music.data.DownloadState
 import com.sonicpulse.music.data.DownloadStore
-import com.sonicpulse.music.data.DownloadTask
+import com.sonicpulse.music.ui.DownloadsActivity
 import com.sonicpulse.music.ui.SmartLibraryId
-import com.sonicpulse.music.ui.DownloadsSheet
 import com.sonicpulse.music.ui.SongAdapter
 import com.sonicpulse.music.ui.SoundTabView
 import kotlinx.coroutines.Dispatchers
@@ -354,13 +352,6 @@ class MainActivity : AppCompatActivity() {
         // should be reflected the next time the library is looked at.
         DownloadStore.get(this).addListener { queueDownloadsRefresh() }
         queueDownloadsRefresh()
-        // A cold start from a download notification lands on the Downloads list rather than the home tab.
-        window.decorView.post {
-            if (intent?.dataString == DownloadNotifier.DEEP_LINK_DOWNLOADS) {
-                switchTab(MainTab.LIBRARY)
-                openDownloadsSheet()
-            }
-        }
 
         librarySortMode = SortMode.fromKey(AccountPrefs.librarySortMode)
         librarySortDesc = AccountPrefs.librarySortDesc
@@ -809,16 +800,6 @@ class MainActivity : AppCompatActivity() {
         } else {
             @Suppress("DEPRECATION")
             overridePendingTransition(R.anim.slide_in_up, R.anim.stay_still)
-        }
-    }
-
-    /** Tapped from the download notification: land on the list the user was watching. */
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        if (intent.dataString == DownloadNotifier.DEEP_LINK_DOWNLOADS) {
-            switchTab(MainTab.LIBRARY)
-            openDownloadsSheet()
         }
     }
 
@@ -1516,10 +1497,10 @@ class MainActivity : AppCompatActivity() {
     // ---- SMART LIBRARY & COLLECTION BOTTOM SHEETS ----
 
     private fun openSmartLibrarySheet(smartId: SmartLibraryId) {
-        // Downloads get their own sheet: a download is a transfer with state — bytes, speed, a pause
-        // button — not just a row in a list, so SongAdapter cannot describe it.
+        // Downloads get their own page: a download is a transfer with state — bytes, speed, a pause
+        // button — not just a row in a list, so SongAdapter cannot describe it and a sheet is too small.
         if (smartId == SmartLibraryId.DOWNLOADS) {
-            openDownloadsSheet()
+            openDownloadsPage()
             return
         }
         val title = when (smartId) {
@@ -1614,8 +1595,15 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun openDownloadsSheet() {
-        DownloadsSheet.show(this) { task -> playDownloaded(task) }
+    /**
+     * Downloads opens as a page rather than a sheet.
+     *
+     * A sheet is sized for a decision that takes seconds; a download list is watched for minutes, with an
+     * in-progress block and a saved block that both need room, plus a Shuffle / Play all header. Half a
+     * screen made all of that scroll under a thumb that was only trying to read a percentage.
+     */
+    private fun openDownloadsPage() {
+        startActivity(Intent(this, DownloadsActivity::class.java))
     }
 
     /**
@@ -1641,24 +1629,6 @@ class MainActivity : AppCompatActivity() {
                 if (currentTab == MainTab.LIBRARY) renderLibraryItems()
             }
         }.start()
-    }
-
-    /** Plays a saved song through the normal queue: the data source reads it from disk, not the network. */
-    private fun playDownloaded(task: DownloadTask) {
-        lifecycleScope.launch {
-            val song = withContext(Dispatchers.IO) {
-                libraryDb.getSongsByVideoIds(listOf(task.videoId)).firstOrNull()
-                    ?: SongItem(
-                        videoId = task.videoId,
-                        title = task.title,
-                        artist = task.artist,
-                        url = "https://www.youtube.com/watch?v=${task.videoId}",
-                        thumbnailUrl = task.artUrl,
-                        durationSec = task.durationSec
-                    )
-            }
-            playQueue(listOf(song), 0)
-        }
     }
 
     /**
