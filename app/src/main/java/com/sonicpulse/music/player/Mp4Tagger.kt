@@ -41,8 +41,8 @@ object Mp4Tagger {
             // Replace any existing udta instead of appending a second one: readers pick an arbitrary child,
             // and two udta boxes means two different answers to "who is the artist".
             val kept = splitChildren(payload, 0, payload.size)
-                .filter { it.first != "udta" }
-                .map { payload.copyOfRange(it.second.start, it.second.end) }
+                .filter { it.type != "udta" }
+                .map { payload.copyOfRange(it.start, it.end) }
             val rebuilt = buildBox("moov", kept + buildUdta(task, cover))
             val delta = rebuilt.size.toLong() - moov.size
             if (delta != 0L) repairRegion(rebuilt, 8, rebuilt.size, delta, moov.start + moov.size)
