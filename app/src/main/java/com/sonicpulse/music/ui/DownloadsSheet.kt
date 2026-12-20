@@ -256,23 +256,37 @@ object DownloadsSheet {
                 }
             ) else TaskHolder(build(parent))
 
+        /** Full bind. RecyclerView calls this whenever no payload is supplied. */
+        override fun onBindViewHolder(holder: ViewHolder, position: Int) {
+            val row = getItem(position)
+            if (holder is HeaderHolder) {
+                holder.text.text = row.header
+                return
+            }
+            if (holder is TaskHolder) {
+                row.task?.let { holder.bindFull(context, it, onPlay) }
+            }
+        }
+
+        /**
+         * Partial bind. RecyclerView demands both overloads: with a payload list it comes here, and only
+         * the transfer numbers are rewritten, which is what keeps artwork from reloading several times a
+         * second while a file is coming down.
+         */
         override fun onBindViewHolder(
             holder: ViewHolder,
             position: Int,
             payloads: MutableList<Any>
         ) {
             val row = getItem(position)
-            if (holder is HeaderHolder) {
-                holder.text.text = row.header
+            val task = row.task
+            if (payloads.isNotEmpty() && holder is TaskHolder && task != null &&
+                payloads.contains(PAYLOAD_PROGRESS)
+            ) {
+                holder.bindProgress(task)
                 return
             }
-            val task = row.task ?: return
-            val card = holder as TaskHolder
-            if (payloads.contains(PAYLOAD_PROGRESS)) {
-                card.bindProgress(task)
-                return
-            }
-            card.bindFull(context, task, onPlay)
+            onBindViewHolder(holder, position)
         }
 
         private companion object {
