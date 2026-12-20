@@ -581,6 +581,9 @@ class NowPlayingActivity : AppCompatActivity() {
         )
         if (downloadLabel != null) {
             actions.add(3, downloadLabel to R.drawable.ic_download)
+            // A route to the page itself, so a song that is already downloading is one tap away from its
+            // progress rather than from another toggle of the same row.
+            actions.add(4, "Downloads" to R.drawable.ic_download_done)
         }
         val sheet = BottomSheetDialog(this)
         val content = LinearLayout(this).apply {
@@ -631,6 +634,8 @@ class NowPlayingActivity : AppCompatActivity() {
                         "Share" -> btnShare.performClick()
                         "Sleep timer" -> showSleepTimerDialog()
                         "Up next" -> showQueueBottomSheet()
+                        "Downloads" ->
+                            startActivity(Intent(this@NowPlayingActivity, DownloadsActivity::class.java))
                         downloadLabel -> {
                             if (song != null && downloadVideoId != null) {
                                 toggleDownload(song, downloadVideoId)

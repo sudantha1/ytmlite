@@ -31,8 +31,13 @@ object Mp4Tagger {
     /** A temp file with the tags written, or null when the layout is not understood. */
     fun withTags(source: File, task: DownloadTask, cover: ByteArray?): File? {
         return runCatching {
-            val moov = readTopLevelBoxes(source).firstOrNull { it.type == "moov" } ?: return@runCatching null
+            val boxes = readTopLevelBoxes(source)
+            val moov = boxes.firstOrNull { it.type == "moov" } ?: return@runCatching null
             if (moov.size < 16 || moov.size > MAX_MOOV_BYTES) return@runCatching null
+            // A fragmented file (sidx / moof present) stores its byte ranges somewhere other than stco, so
+            // shifting samples without repairing those tables would leave a file that stops mid-track.
+            // Untagged beats broken: bail and let the caller publish the original bytes.
+            if (boxes.any { it.type == "sidx" || it.type == "moof" }) return@runCatching null
 
             val payload = RandomAccessFile(source, "r").use { raf ->
                 raf.seek(moov.start + 8)
