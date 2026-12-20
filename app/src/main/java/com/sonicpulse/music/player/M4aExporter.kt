@@ -175,7 +175,7 @@ object M4aExporter {
         val items = ByteArrayOutputStream().apply {
             if (metadata.title.isNotBlank()) write(text("©nam", metadata.title))
             if (metadata.artist.isNotBlank()) write(text("©ART", metadata.artist))
-            if (metadata.albumArtist.isNotBlank()) write(text("aART", metadata.albumArtist.orEmpty()))
+            metadata.albumArtist?.takeIf { it.isNotBlank() }?.let { write(text("aART", it)) }
             metadata.album?.takeIf { it.isNotBlank() }?.let { write(text("©alb", it)) }
             metadata.year?.takeIf { it.isNotBlank() }?.let { write(text("©day", it)) }
             metadata.artwork?.let { artwork ->

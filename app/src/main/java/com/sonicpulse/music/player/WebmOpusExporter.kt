@@ -104,7 +104,7 @@ object WebmOpusExporter {
             if (metadata.artist.isNotBlank()) add("ARTIST=${metadata.artist}")
             metadata.album?.takeIf { it.isNotBlank() }?.let { add("ALBUM=$it") }
             metadata.albumArtist?.takeIf { it.isNotBlank() }?.let { add("ALBUMARTIST=$it") }
-            metadata.year?.takeIf { it.isNotBlank() }?.let { add("DATE=${metadata.year}") }
+            metadata.year?.takeIf { it.isNotBlank() }?.let { add("DATE=$it") }
             metadata.artwork?.let { picture ->
                 add("METADATA_BLOCK_PICTURE=${Base64.encodeToString(pictureBlock(picture), Base64.NO_WRAP)}")
             }
