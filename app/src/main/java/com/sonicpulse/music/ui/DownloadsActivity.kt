@@ -207,7 +207,7 @@ class DownloadsActivity : AppCompatActivity() {
     // ---------------------------------------------------------------- rendering
 
     private fun render(tasks: List<DownloadTask>) {
-        val active = tasks.filter { it.isInFlight || it.state == DownloadState.FAILED }
+        val active = queueOrder(tasks.filter { it.isInFlight || it.state == DownloadState.FAILED })
         val saved = sortedSaved(
             tasks.filter { it.isFinished }.filter { task ->
                 query.isBlank() || task.title.contains(query, true) || task.artist.contains(query, true)
@@ -232,6 +232,39 @@ class DownloadsActivity : AppCompatActivity() {
         }
         adapter.submitList(entries)
         refreshCounts(tasks)
+    }
+
+    /**
+     * The order a queue reads in: what is moving, then what is waiting to move, then what is stopped, then
+     * what failed — and inside each group, oldest request first, because that is the order they were
+     * promised. A list that reshuffles on every progress tick cannot be tapped reliably, so only the state
+     * and the enqueue time decide position.
+     */
+    private fun queueOrder(tasks: List<DownloadTask>): List<DownloadTask> {
+        fun rank(task: DownloadTask): Int = when (task.state) {
+            DownloadState.RUNNING -> 0
+            DownloadState.QUEUED -> 1
+            DownloadState.PAUSED -> 2
+            DownloadState.FAILED -> 3
+            DownloadState.DONE -> 4
+        }
+        return tasks.sortedWith(compareBy({ rank(it) }, { it.createdAt }))
+    }
+
+    /**
+     * Removing a queued or running transfer is deliberate, so it asks. Cancel is also the only place bytes
+     * are thrown away: the pill on the row pauses, and only the cross deletes.
+     */
+    private fun confirmRemoveActive(task: DownloadTask) {
+        AlertDialog.Builder(this)
+            .setTitle("Cancel this download?")
+            .setMessage("${task.title.ifBlank { "This song" }} will be removed from the queue and any bytes already fetched are deleted.")
+            .setNegativeButton("Keep it", null)
+            .setPositiveButton("Cancel download") { _, _ ->
+                DownloadEngine.cancel(task.videoId)
+                render(DownloadEngine.tasks.value)
+            }
+            .show()
     }
 
     private fun sortedSaved(tasks: List<DownloadTask>): List<DownloadTask> {
@@ -770,7 +803,10 @@ class DownloadsActivity : AppCompatActivity() {
                 TextView(this@DownloadsActivity).apply {
                     text = when (task.state) {
                         DownloadState.RUNNING -> "Pause"
-                        DownloadState.QUEUED -> "Cancel"
+                        // A queued row pauses rather than cancels. Tapping this pill has never meant
+                        // "throw the download away" anywhere else in the app, and the row already carries a
+                        // cross for exactly that.
+                        DownloadState.QUEUED -> "Pause"
                         DownloadState.PAUSED -> "Resume"
                         DownloadState.FAILED -> "Retry"
                         DownloadState.DONE -> "Saved"
@@ -784,8 +820,7 @@ class DownloadsActivity : AppCompatActivity() {
                     isClickable = true
                     setOnClickListener {
                         when (task.state) {
-                            DownloadState.RUNNING -> DownloadEngine.pause(task.videoId)
-                            DownloadState.QUEUED -> DownloadEngine.cancel(task.videoId)
+                            DownloadState.RUNNING, DownloadState.QUEUED -> DownloadEngine.pause(task.videoId)
                             DownloadState.PAUSED -> DownloadEngine.resume(task.videoId)
                             DownloadState.FAILED -> DownloadEngine.retry(task.videoId)
                             DownloadState.DONE -> Unit
@@ -795,6 +830,20 @@ class DownloadsActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
                 )
+            )
+            // A separate remove control, because "stop it for now" and "delete it" are different intentions
+            // and one button cannot serve both without the user guessing which one a tap means.
+            tail.addView(
+                ImageView(this@DownloadsActivity).apply {
+                    setImageResource(R.drawable.ic_close)
+                    contentDescription = "Cancel download"
+                    ImageViewCompat.setImageTintList(this, tintList(getColor(R.color.text_secondary)))
+                    setPadding(dp(9), dp(9), dp(9), dp(9))
+                    isClickable = true
+                    background = themeDrawable(android.R.attr.selectableItemBackgroundBorderless)
+                    setOnClickListener { confirmRemoveActive(task) }
+                },
+                LinearLayout.LayoutParams(dp(34), dp(34))
             )
             shell.isClickable = false
             shell.setOnClickListener(null)
