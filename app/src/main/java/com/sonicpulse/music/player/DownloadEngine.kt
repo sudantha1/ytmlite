@@ -13,8 +13,8 @@ import com.sonicpulse.music.data.ResolvedAudioStream
 import com.sonicpulse.music.data.SongItem
 import com.sonicpulse.music.data.SonicPulseEngine
 import java.io.File
-import java.io.RandomAccessFile
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,77 +23,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import okhttp3.Call
 import okhttp3.Request
-
-/**
- * Reads an already-downloaded audio file as a seekable media source.
- *
- * [DirectAudioCache] keeps its copies as plain files in the app cache dir, which is exactly why they can
- * be read with RandomAccessFile — and exactly why they are not downloads: the OS is allowed to delete
- * that directory at any time, and the LRU budget evicts it. A downloaded track instead lives in the
- * user's Music folder, reached through a MediaStore uri on API 29+, so this opens the descriptor MediaStore
- * hands back and seeks through it. MediaStore audio rows are ordinary files on the same volume, so the
- * descriptor is seekable, which is what makes a downloaded song scrubbable rather than play-once.
- *
- * Same interface as the cache's own source, so SonicPulseDataSource treats both paths identically.
- */
-class DownloadedMediaSource(
-    private val context: Context,
-    private val uri: Uri
-) : SeekableMediaSource {
-
-    private val lock = Any()
-    private var file: RandomAccessFile? = null
-    private var descriptor: android.os.ParcelFileDescriptor? = null
-
-    @Volatile
-    private var closed = false
-
-    override val streamFailure: Throwable? = null
-
-    override val mediaSize: Long by lazy { openSize() }
-
-    private fun openSize(): Long {
-        if (uri.scheme == "file") {
-            val path = uri.path ?: return 0L
-            val raf = RandomAccessFile(File(path), "r")
-            file = raf
-            return raf.length()
-        }
-        val pfd = context.contentResolver.openAssetFileDescriptor(uri, "r") ?: return 0L
-        descriptor = pfd
-        val raf = RandomAccessFile(pfd.parcelFileDescriptor.fileDescriptor, "r")
-        file = raf
-        return if (pfd.length >= 0L) pfd.length else raf.length()
-    }
-
-    override fun readAtMediaPosition(position: Long, buffer: ByteArray, offset: Int, length: Int): Int {
-        if (closed || length == 0 || position >= mediaSize) return -1
-        synchronized(lock) {
-            if (closed) return -1
-            val raf = file ?: return -1
-            return try {
-                raf.seek(position)
-                raf.read(buffer, offset, minOf(length.toLong(), mediaSize - position).toInt())
-            } catch (_: Throwable) {
-                -1
-            }
-        }
-    }
-
-    override fun seekToMediaPosition(position: Long): Long =
-        position.coerceIn(0L, mediaSize)
-
-    override fun close() {
-        synchronized(lock) {
-            if (closed) return
-            closed = true
-            runCatching { file?.close() }
-            runCatching { descriptor?.close() }
-            file = null
-            descriptor = null
-        }
-    }
-}
 
 /**
  * The download engine: a small queue that turns a song into a real file in the user's Music folder.
@@ -300,6 +229,13 @@ object DownloadEngine {
         var attempts = 0
         try {
             while (attempts < MAX_ATTEMPTS) {
+                // A pause during an earlier attempt must not burn the remaining retries: the cancelled call
+                // surfaces as an IOException, which would otherwise read as a broken transfer and be
+                // reported as FAILED rather than PAUSED.
+                if (pausedByUserLocked(videoId)) {
+                    store.setState(videoId, DownloadState.PAUSED)
+                    return
+                }
                 attempts++
                 val outcome = runAttempt(videoId, attempts)
                 if (outcome == AttemptOutcome.DONE || outcome == AttemptOutcome.STOPPED) return
@@ -333,7 +269,9 @@ object DownloadEngine {
         store.setState(videoId, DownloadState.RUNNING)
         refresh()
 
-        val resolution = resolveProgressiveStream(videoId)
+        // The resolver is a suspend function and this thread already came from Dispatchers.IO, so blocking
+        // here costs nothing and keeps the transfer written as ordinary sequential code.
+        val resolution = runBlocking { resolveProgressiveStream(videoId) }
         if (resolution.stream == null) {
             val unreachable = resolution.reason != null
             store.setState(
@@ -471,6 +409,12 @@ object DownloadEngine {
             if (live.total > 0L && written < live.total) return AttemptOutcome.INCOMPLETE
         }
 
+        // The row may have been removed while the last bytes were arriving (cancelled from the sheet or
+        // the notification). Publishing then would hand the user a file they asked never to exist.
+        if (store.find(videoId) == null || pausedByUserLocked(videoId)) {
+            runCatching { staged.delete() }
+            return AttemptOutcome.STOPPED
+        }
         val finalSize = staged.length()
         if (!publish(videoId, task, mime, extension, staged, finalSize)) return AttemptOutcome.DONE
         runCatching { staged.delete() }
@@ -522,13 +466,21 @@ object DownloadEngine {
         return (32_000L * durationSec)
     }
 
-    private fun extensionFor(mimeType: String?): String = when {
-        mimeType == null -> ".m4a"
-        mimeType.contains("mpeg", true) && !mimeType.contains("mpegurl", true) -> ".mp3"
-        mimeType.contains("mp4", true) || mimeType.contains("m4a", true) || mimeType.contains("aac", true) -> ".m4a"
-        mimeType.contains("opus", true) -> ".opus"
-        mimeType.contains("webm", true) -> ".webm"
-        else -> ".m4a"
+    /**
+     * The extension comes from the container named before the semicolon, never from the codecs parameter:
+     * `audio/webm; codecs=opus` is a WebM file, and naming it .opus describes a container it does not have.
+     */
+    private fun extensionFor(mimeType: String?): String {
+        val base = mimeType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+        return when {
+            base.isEmpty() -> ".m4a"
+            base == "audio/mp3" || base.endsWith("/mpeg") -> ".mp3"
+            base.contains("webm") -> ".webm"
+            base.contains("ogg") -> ".ogg"
+            base.contains("opus") -> ".opus"
+            base.contains("mp4") || base.contains("m4a") || base.contains("aac") -> ".m4a"
+            else -> ".m4a"
+        }
     }
 
     private fun canonicalMime(mimeType: String?, extension: String): String =
@@ -679,21 +631,22 @@ object DownloadEngine {
 
     // ------------------------------------------------------------------ local playback
 
-    /** The address of a finished download, for SonicPulseDataSource to short-circuit to. */
-    fun localUriFor(videoId: String): Uri? {
+    /**
+     * The saved file for a finished download, for SonicPulseDataSource to short-circuit to.
+     *
+     * Returning a File rather than a uri is deliberate: [FileSeekableMediaSource] already reads a path with
+     * RandomAccessFile and is the same code the cache uses, whereas Android offers no seekable open on a
+     * content:// descriptor. When the user has deleted the file elsewhere, the row is corrected to FAILED
+     * and playback falls back to streaming instead of failing the track.
+     */
+    fun localFileFor(videoId: String): File? {
         val task = store.find(videoId) ?: return null
         if (task.state != DownloadState.DONE) return null
-        task.contentUri?.let { raw ->
-            val uri = runCatching { Uri.parse(raw) }.getOrNull() ?: return@let
-            if (raw.startsWith("content://")) return uri
-            val path = uri.path
-            if (path != null && File(path).isFile) return uri
+        val file = store.localFileFor(videoId)
+        if (file == null) {
+            store.setState(videoId, DownloadState.FAILED, "The saved file is no longer on this phone")
         }
-        task.fileName?.let { name ->
-            val file = File(store.stagingDir(), name)
-            if (file.isFile) return Uri.fromFile(file)
-        }
-        return null
+        return file
     }
 
     fun isAvailable(videoId: String): Boolean = store.isDownloaded(videoId)

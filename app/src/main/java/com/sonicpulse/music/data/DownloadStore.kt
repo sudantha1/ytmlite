@@ -144,9 +144,10 @@ class DownloadStore private constructor(context: Context) :
     /**
      * The readable local copy of a finished download, or null.
      *
-     * Tries the published MediaStore row first (that is the copy the user sees in Music/SonicPulse) and
-     * falls back to the private staging file, which still exists on releases below 29 where the public
-     * copy is written straight into shared storage.
+     * Playback needs random access, and Android's RandomAccessFile has no FileDescriptor constructor, so
+     * a content:// uri cannot be seeked the way a path can. Every read therefore goes through a real
+     * path: the staging file when it is still there, the plain file uri below API 29, and for a MediaStore
+     * row the _data column, which still names the file for rows this app created on the primary volume.
      */
     fun localFileFor(videoId: String): File? = resolveFile(find(videoId))
 
@@ -156,12 +157,21 @@ class DownloadStore private constructor(context: Context) :
             val staged = File(stagingDir(), name)
             if (staged.isFile) return staged
         }
-        val uri = task.contentUri ?: return null
-        if (!uri.startsWith("file://")) return null
-        return runCatching {
-            val path = Uri.parse(uri).path
-            if (path.isNullOrBlank()) null else File(path).takeIf { it.isFile }
+        val raw = task.contentUri ?: return null
+        val uri = runCatching { Uri.parse(raw) }.getOrNull() ?: return null
+        if (raw.startsWith("file://")) {
+            return uri.path?.let { File(it) }?.takeIf { it.isFile }
+        }
+        val path = runCatching {
+            appContext.contentResolver.query(
+                uri,
+                arrayOf(android.provider.MediaStore.MediaColumns.DATA),
+                null,
+                null,
+                null
+            )?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
         }.getOrNull()
+        return path?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.isFile }
     }
 
     /** Where the published copy lives, for the "Saved to …" line in the UI. */
