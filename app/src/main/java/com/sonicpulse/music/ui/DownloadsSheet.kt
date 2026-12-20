@@ -138,6 +138,14 @@ object DownloadsSheet {
                 empty.visibility = if (tasks.isEmpty()) View.VISIBLE else View.GONE
                 list.visibility = if (tasks.isEmpty()) View.GONE else View.VISIBLE
                 controls.visibility = if (tasks.isEmpty()) View.GONE else View.VISIBLE
+                pauseAll.visibility =
+                    if (tasks.any { it.state == DownloadState.RUNNING || it.state == DownloadState.QUEUED })
+                        View.VISIBLE else View.GONE
+                resumeAll.visibility =
+                    if (tasks.any { it.state == DownloadState.PAUSED || it.state == DownloadState.FAILED })
+                        View.VISIBLE else View.GONE
+                openFolder.visibility =
+                    if (tasks.any { it.isFinished }) View.VISIBLE else View.GONE
                 val signature = "${tasks.size}:${tasks.count { it.isInFlight }}"
                 if (signature != lastSignature) {
                     lastSignature = signature
@@ -188,49 +196,55 @@ object DownloadsSheet {
 
     // ---------------------------------------------------------------- header
 
+    /**
+     * Title low-left, close in the top-right corner.
+     *
+     * The ✕ deliberately sits above the title rather than beside it: the sheet's top edge is where a thumb
+     * already is after the flick that opened it, and a close control inline with the heading forces a reach
+     * past the list's first row. A FrameLayout gives both corners to their own anchor without a nested row.
+     */
     private fun headerBlock(context: Context, dialog: BottomSheetDialog): View {
-        val row = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(context, 22), dp(context, 6), dp(context, 14), dp(context, 6))
+        val frame = FrameLayout(context).apply {
+            setPadding(dp(context, 22), dp(context, 10), dp(context, 10), dp(context, 2))
         }
-        val grabber = View(context).apply {
-            background = pill(context, 0x33FFFFFF, dp(context, 3))
-            layoutParams = LinearLayout.LayoutParams(dp(context, 34), dp(context, 3)).also {
-                it.gravity = Gravity.CENTER
+        frame.addView(
+            View(context).apply { background = pill(context, 0x33FFFFFF, dp(context, 3)) },
+            FrameLayout.LayoutParams(dp(context, 34), dp(context, 3)).apply {
+                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             }
-        }
-        val title = TextView(context).apply {
-            text = "Downloads"
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-        }
-        val close = ImageView(context).apply {
-            setImageResource(R.drawable.ic_close)
-            imageTintList = android.content.res.ColorStateList.valueOf(context.getColor(R.color.text_secondary))
-            setPadding(dp(context, 8), dp(context, 8), dp(context, 8), dp(context, 8))
-            isClickable = true
-            background = selectableItemBackground(context)
-            setOnClickListener { dialog.dismiss() }
-            layoutParams = LinearLayout.LayoutParams(dp(context, 40), dp(context, 40)).also {
-                it.gravity = Gravity.END
-                it.weight = 1f
+        )
+        frame.addView(
+            TextView(context).apply {
+                text = "Downloads"
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+            },
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                gravity = Gravity.START or Gravity.BOTTOM
+                topMargin = dp(context, 26)
             }
-        }
-        row.addView(title)
-        row.addView(close)
-        val wrap = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(grabber)
-            addView(row)
-        }
-        (grabber.layoutParams as? LinearLayout.LayoutParams)?.let {
-            it.gravity = Gravity.CENTER_HORIZONTAL
-            it.topMargin = -dp(context, 12)
-            grabber.layoutParams = it
-        }
-        return wrap
+        )
+        frame.addView(
+            ImageView(context).apply {
+                setImageResource(R.drawable.ic_close)
+                imageTintList =
+                    android.content.res.ColorStateList.valueOf(context.getColor(R.color.text_secondary))
+                setPadding(dp(context, 9), dp(context, 9), dp(context, 9), dp(context, 9))
+                isClickable = true
+                contentDescription = "Close"
+                background = selectableBackground(
+                    context, android.R.attr.selectableItemBackgroundBorderless
+                )
+                setOnClickListener { dialog.dismiss() }
+            },
+            FrameLayout.LayoutParams(dp(context, 42), dp(context, 42)).apply {
+                gravity = Gravity.TOP or Gravity.END
+            }
+        )
+        return frame
     }
 
     // ---------------------------------------------------------------- adapter
@@ -379,7 +393,10 @@ object DownloadsSheet {
         }
 
         fun bindProgress(task: DownloadTask) {
+            // A task that has every byte but no saved file must not read as "100%" — the number people
+            // trust for "done". Failed says failed.
             percent.text = when {
+                task.state == DownloadState.FAILED -> "failed"
                 task.isFinished -> "saved"
                 task.totalBytes > 0L -> "${task.percent}%"
                 task.state == DownloadState.RUNNING -> "…"
@@ -518,12 +535,13 @@ object DownloadsSheet {
             cornerRadius = radius.toFloat()
         }
 
-    private fun selectableItemBackground(context: Context): android.graphics.drawable.Drawable? {
+    private fun selectableItemBackground(context: Context): android.graphics.drawable.Drawable? =
+        selectableBackground(context, android.R.attr.selectableItemBackground)
+
+    private fun selectableBackground(context: Context, attr: Int): android.graphics.drawable.Drawable? {
         val out = TypedValue()
-        val found = context.theme.resolveAttribute(
-            android.R.attr.selectableItemBackground, out, true
-        )
-        return if (found) runCatching {
+        val found = context.theme.resolveAttribute(attr, out, true)
+        return if (found && out.resourceId != 0) runCatching {
             androidx.core.content.ContextCompat.getDrawable(context, out.resourceId)
         }.getOrNull() else null
     }

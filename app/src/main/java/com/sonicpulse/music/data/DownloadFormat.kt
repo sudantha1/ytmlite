@@ -66,7 +66,10 @@ object DownloadFormat {
             append(if (task.totalBytes > 0L) progressLine(task) else bytes(task.doneBytes) + " saved so far")
             append("  ·  paused")
         }
-        DownloadState.DONE -> bytes(if (task.totalBytes > 0L) task.totalBytes else task.doneBytes)
+        DownloadState.DONE -> buildString {
+            append(bytes(if (task.totalBytes > 0L) task.totalBytes else task.doneBytes))
+            task.error?.takeIf { it.isNotBlank() }?.let { append("  ·  ").append(it) }
+        }
         DownloadState.FAILED -> task.error?.takeIf { it.isNotBlank() } ?: "download failed"
     }
 

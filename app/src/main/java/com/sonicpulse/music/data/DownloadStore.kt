@@ -254,7 +254,12 @@ class DownloadStore private constructor(context: Context) :
         notifyChanged()
     }
 
-    fun markDone(videoId: String, contentUri: String?, fileName: String?, bytes: Long) {
+    /**
+     * [note] is not an error: it carries the one honest caveat a finished row can have — that the system
+     * Music app would not index the container, so the file lives inside SonicPulse's own storage instead.
+     * It rides in the same column the UI already uses for explanatory text.
+     */
+    fun markDone(videoId: String, contentUri: String?, fileName: String?, bytes: Long, note: String? = null) {
         val values = ContentValues().apply {
             put("state", DownloadState.DONE.name)
             put("content_uri", contentUri)
@@ -263,7 +268,7 @@ class DownloadStore private constructor(context: Context) :
                 put("total_bytes", bytes)
                 put("done_bytes", bytes)
             }
-            put("error", null as String?)
+            put("error", note)
             put("updated_at", System.currentTimeMillis())
         }
         writableDatabase.update("downloads", values, "video_id = ?", arrayOf(videoId))

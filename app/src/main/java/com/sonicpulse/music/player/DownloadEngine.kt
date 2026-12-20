@@ -298,7 +298,15 @@ object DownloadEngine {
 
         // Resume offset: everything already on disk is asked for again with a Range request.
         var offset = if (staged.isFile) staged.length() else 0L
-        if (declared > 0L && offset >= declared) offset = 0L // a stale partial from a different stream
+        if (declared > 0L && offset >= declared) {
+            // The file is already whole on disk — this attempt only has to publish it. Re-downloading
+            // here would double the user's data for a task that failed at the storage step last time.
+            return if (finish(videoId, task, mime, extension, staged)) {
+                AttemptOutcome.DONE
+            } else {
+                AttemptOutcome.STOPPED
+            }
+        }
         val live = synchronized(lock) {
             liveProgress.getOrPut(videoId) { Live() }.also {
                 it.done = offset
@@ -415,12 +423,26 @@ object DownloadEngine {
             runCatching { staged.delete() }
             return AttemptOutcome.STOPPED
         }
+        return if (finish(videoId, task, mime, extension, staged)) {
+            AttemptOutcome.DONE
+        } else {
+            AttemptOutcome.STOPPED
+        }
+    }
+
+    /** Publish the staged file and close the task out. False when the row was left FAILED. */
+    private fun finish(
+        videoId: String,
+        task: DownloadTask,
+        mime: String,
+        extension: String,
+        staged: File
+    ): Boolean {
         val finalSize = staged.length()
-        if (!publish(videoId, task, mime, extension, staged, finalSize)) return AttemptOutcome.DONE
-        runCatching { staged.delete() }
+        if (!publish(videoId, task, mime, extension, staged, finalSize)) return false
         DownloadNotifier.completed(app, task.title, task.artist)
         refresh()
-        return AttemptOutcome.DONE
+        return true
     }
 
     /**
@@ -428,6 +450,26 @@ object DownloadEngine {
      * formats; SABR and HLS are segmented, and downloading them would need a re-muxer, not a fetch.
      */
     private class Resolution(val stream: ResolvedAudioStream?, val reason: String? = null)
+
+    /**
+     * Containers Android's media database will index as music.
+     *
+     * This list exists because of a real failure: a WebM/Opus stream downloaded perfectly, reached 100%,
+     * and then `MediaStore.insert` rejected it with "Unsupported MIME type: audio/webm" — the whole
+     * transfer wasted. Android's audio table knows mpeg/mp4/aac/ogg/flac/wav (and opus on newer
+     * releases) but not webm, so the ladder below tries for a stream the user's own Music app can see
+     * before settling for anything saveable.
+     */
+    private val indexableMimes = setOf(
+        "audio/mp4", "audio/mpeg", "audio/mp3", "audio/aac", "audio/x-aac", "audio/aacp",
+        "audio/ogg", "audio/opus", "audio/flac", "audio/wav", "audio/x-wav", "audio/amr", "audio/3gpp"
+    )
+
+    private fun isIndexable(mimeType: String?): Boolean {
+        val base = mimeType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+        if (base.isEmpty()) return true // unknown: judged by the extension we derive instead
+        return base in indexableMimes
+    }
 
     private suspend fun resolveProgressiveStream(videoId: String): Resolution {
         val order = listOf(
@@ -437,6 +479,7 @@ object DownloadEngine {
             com.metrolist.innertubex.extraction.AudioQuality.LOW
         )
         var resolutionReason: String? = null
+        var saveableButUnindexable: ResolvedAudioStream? = null
         for (quality in order.distinct()) {
             val result = runCatching {
                 SonicPulseEngine.streamResolver.resolve(
@@ -453,8 +496,12 @@ object DownloadEngine {
                 continue
             }
             if (stream.isSabr || stream.isHls) continue // segmented: not a file that can be saved
-            if (stream.url.isNotBlank()) return Resolution(stream)
+            if (stream.url.isBlank()) continue
+            if (isIndexable(stream.mimeType)) return Resolution(stream)
+            if (saveableButUnindexable == null) saveableButUnindexable = stream
         }
+        // Nothing the media database can index, but the bytes are still worth saving.
+        if (saveableButUnindexable != null) return Resolution(saveableButUnindexable)
         // "No progressive format" is a real answer, and it must not be reported as a network problem.
         if (resolutionReason != null) return Resolution(null, "Could not reach the stream: $resolutionReason")
         return Resolution(null, null)
@@ -527,9 +574,18 @@ object DownloadEngine {
         } else {
             staged
         }
+        var keptPrivate = false
         val stored: String? = try {
-            if (Build.VERSION.SDK_INT >= 29) publishThroughMediaStore(display, mime, task, payload)
-            else publishToPublicDir(display, payload)
+            if (Build.VERSION.SDK_INT >= 29) {
+                publishThroughMediaStore(display, mimeCandidates(extension, mime), task, payload)
+                    ?: run {
+                        // Every declared mime was rejected: keep the real bytes rather than losing a
+                        // completed transfer. The file stays in the app's own Music directory, which is
+                        // why the row says so instead of claiming it is in the shared folder.
+                        keptPrivate = true
+                        Uri.fromFile(staged).toString()
+                    }
+            } else publishToPublicDir(display, payload)
         } catch (e: Throwable) {
             store.setState(
                 videoId, DownloadState.FAILED,
@@ -540,13 +596,49 @@ object DownloadEngine {
         }
         if (payload !== staged) runCatching { payload.delete() }
         if (stored == null) return false
+        if (!keptPrivate) runCatching { staged.delete() }
         // file_name stays the staging name so cleanup can always find the bytes, even if the display
         // title had to be altered for the filesystem.
-        store.markDone(videoId, stored, "$videoId$extension", sizeBytes)
+        store.markDone(
+            videoId, stored, "$videoId$extension", sizeBytes,
+            if (keptPrivate) "kept inside SonicPulse storage" else null
+        )
         return true
     }
 
+    /**
+     * Mime types to try, honest one first.
+     *
+     * `MediaStore` throws on a type its table does not know, so a WebM file gets `audio/webm` attempted
+     * and only then the codec-level types; the extension on disk always keeps describing the real
+     * container, and Android's extractor sniffs the bytes rather than trusting the row.
+     */
+    private fun mimeCandidates(extension: String, mime: String): List<String> {
+        val primary = mime.substringBefore(';').trim().ifBlank { "audio/$extension" }
+        val alternates = when (extension) {
+            ".webm" -> listOf("audio/opus", "audio/ogg")
+            ".opus" -> listOf("audio/ogg")
+            ".m4a" -> listOf("audio/aac", "audio/mp4")
+            ".mp3" -> listOf("audio/mpeg")
+            else -> emptyList()
+        }
+        return (listOf(primary) + alternates).distinct()
+    }
+
     private fun publishThroughMediaStore(
+        display: String,
+        mimes: List<String>,
+        task: DownloadTask,
+        payload: File
+    ): String? {
+        // One row is attempted per declared type; the first one Android will index wins.
+        mimes.forEach { mime ->
+            publishThroughMediaStoreOnce(display, mime, task, payload)?.let { return it }
+        }
+        return null
+    }
+
+    private fun publishThroughMediaStoreOnce(
         display: String,
         mime: String,
         task: DownloadTask,
@@ -567,8 +659,11 @@ object DownloadEngine {
             put(android.provider.MediaStore.Audio.Media.IS_MUSIC, 1)
         }
         val resolver = app.contentResolver
-        val uri = resolver.insert(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
-            ?: return null
+        // A type the audio table does not know throws here rather than returning null, and that throw has
+        // to be per candidate or the fallback list never gets tried.
+        val uri = runCatching {
+            resolver.insert(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
+        }.getOrNull() ?: return null
         val copied = runCatching {
             val out = resolver.openOutputStream(uri) ?: return@runCatching false
             out.use { payload.inputStream().buffered().use { input -> input.copyTo(it, 128 * 1024) } }
