@@ -282,6 +282,12 @@ class DownloadStore private constructor(context: Context) :
 
     /** Drops the row and every byte on disk: the staging file and the published MediaStore entry. */
     fun deleteEverywhere(task: DownloadTask) {
+        // Every staging name a task can leave behind is swept by id prefix rather than by the one recorded
+        // name: a transfer interrupted mid-export can leave the raw stream, the remuxed `.opus`/`.m4a`
+        // temp file, or both, and the row only ever remembers one of them.
+        runCatching {
+            stagingDir().listFiles()?.filter { it.name.startsWith(task.videoId) }?.forEach { it.delete() }
+        }
         runCatching {
             File(stagingDir(), task.fileName ?: "${task.videoId}.audio").delete()
         }

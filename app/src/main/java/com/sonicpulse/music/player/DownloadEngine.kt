@@ -567,30 +567,42 @@ object DownloadEngine {
         staged: File,
         sizeBytes: Long
     ): Boolean {
-        val display = safeDisplayName(task, extension)
-        val cover = runCatching { fetchArtBytes(task.artUrl) }.getOrNull()
-        // A progressive stream is bare audio: no title, no artist, no artwork. Without a tag the file in
-        // Music/SonicPulse is an untitled clip to every other app on the phone, which is exactly what the
-        // user means by "the saved song must have its cover art and artist". Each container gets its own
-        // writer — ID3v2 for MP3, udta/ilst with a covr atom for MP4 — and a failure falls back to the
-        // untagged bytes rather than losing a finished download.
-        val tagged: File? = if (cover == null || cover.isEmpty()) null else when (extension) {
-            ".mp3" -> runCatching { Id3Tagger.withCover(staged, task, cover) }.getOrNull()
-            ".m4a" -> runCatching { Mp4Tagger.withTags(staged, task, cover) }.getOrNull()
-            else -> null
-        }
+        val artBytes = runCatching { fetchArtBytes(task.artUrl) }.getOrNull()
+        val artwork = runCatching { AudioExportArtwork.of(artBytes) }.getOrNull()
+        val metadata = AudioExportMetadata(
+            title = task.title,
+            artist = task.artist,
+            album = task.album.takeIf { it.isNotBlank() },
+            albumArtist = task.artist.takeIf { it.isNotBlank() },
+            year = null,
+            artwork = artwork
+        )
+
+        // A stream off YouTube is bare audio in a container chosen for streaming, not for a library:
+        // Opus wrapped in WebM, AAC wrapped in fragments. Both get remuxed into a plain Ogg/MP4 file with
+        // the title, artist, album and cover already inside it, because a file in the Music folder is read
+        // by the Files app, a car, and three other players that never ask SonicPulse anything. MP3 is the
+        // one container already fit to keep, so it only needs an ID3v2 tag written onto it. A failed export
+        // falls back to the downloaded bytes rather than throwing away a finished transfer.
+        val exported: Pair<File, String>? = runCatching { AudioExporter.export(staged, mime, metadata) }.getOrNull()
+        val tagged: File? = exported?.first ?: if (extension == ".mp3" && artBytes != null && artBytes.size > 0) {
+            runCatching { Id3Tagger.withCover(staged, task, artBytes) }.getOrNull()
+        } else null
         val payload = tagged ?: staged
+        val storedMime = exported?.second ?: mime
+        val publishedExtension = if (exported != null) AudioExporter.extensionFor(storedMime) else extension
+        val display = safeDisplayName(task, publishedExtension)
         var keptPrivate = false
         val publishedBytes = if (payload.isFile) payload.length() else sizeBytes
         val stored: String? = try {
             if (Build.VERSION.SDK_INT >= 29) {
-                publishThroughMediaStore(display, mimeCandidates(extension, mime), task, payload)
+                publishThroughMediaStore(display, mimeCandidates(publishedExtension, storedMime), task, payload)
                     ?: run {
                         // Every declared mime was rejected: keep the real bytes rather than losing a
                         // completed transfer. The file stays in the app's own Music directory, which is
                         // why the row says so instead of claiming it is in the shared folder.
                         keptPrivate = true
-                        Uri.fromFile(staged).toString()
+                        Uri.fromFile(payload).toString()
                     }
             } else publishToPublicDir(display, payload)
         } catch (e: Throwable) {
@@ -601,13 +613,22 @@ object DownloadEngine {
             )
             null
         }
-        if (payload !== staged) runCatching { payload.delete() }
-        if (stored == null) return false
-        if (!keptPrivate) runCatching { staged.delete() }
-        // file_name stays the staging name so cleanup can always find the bytes, even if the display
-        // title had to be altered for the filesystem.
+        if (stored == null) {
+            if (payload !== staged) runCatching { payload.delete() }
+            return false
+        }
+        // Whatever version of the bytes ended up being the one that lives on — the remuxed file when there
+        // is one, otherwise the staging copy — is the one kept; the other is deleted. A MediaStore row owns
+        // its own copy, so both local files can go.
+        val keptName = if (keptPrivate) payload.name else "$videoId$extension"
+        if (keptPrivate) {
+            if (payload !== staged) runCatching { staged.delete() }
+        } else {
+            runCatching { staged.delete() }
+            if (payload !== staged) runCatching { payload.delete() }
+        }
         store.markDone(
-            videoId, stored, "$videoId$extension", publishedBytes,
+            videoId, stored, keptName, publishedBytes,
             if (keptPrivate) "kept inside SonicPulse storage" else null
         )
         return true
