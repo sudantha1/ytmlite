@@ -91,10 +91,6 @@ import com.sonicpulse.music.ui.SearchResultAdapter
 import com.sonicpulse.music.ui.SearchSuggestionAdapter
 import com.sonicpulse.music.ui.SearchSuggestionRow
 import com.sonicpulse.music.ui.SettingsActivity
-import com.sonicpulse.music.data.DownloadFormat
-import com.sonicpulse.music.data.DownloadState
-import com.sonicpulse.music.data.DownloadStore
-import com.sonicpulse.music.ui.DownloadsActivity
 import com.sonicpulse.music.ui.SmartLibraryId
 import com.sonicpulse.music.ui.SongAdapter
 import com.sonicpulse.music.ui.SoundTabView
@@ -219,7 +215,6 @@ class MainActivity : AppCompatActivity() {
 
     // Home State (Pre-cached + Infinite Pagination)
     private var currentTab = MainTab.HOME
-    private var downloadsCardLabel = "tap to view"
     private var favoriteUrls: Set<String> = emptySet()
     private var homeChips: List<HomeChip> = emptyList()
     private var activeHomeChipIndex = -1
@@ -347,11 +342,6 @@ class MainActivity : AppCompatActivity() {
         DirectAudioCache.init(this)
         SonicPulseEngine.init(this)
         libraryDb = LibraryDatabase.get(this)
-        // The Downloads card has to count real files, not rows, so it refreshes whenever the transfer
-        // state moves rather than only when the tab is opened — a download finishing behind the sheet
-        // should be reflected the next time the library is looked at.
-        DownloadStore.get(this).addListener { queueDownloadsRefresh() }
-        queueDownloadsRefresh()
 
         librarySortMode = SortMode.fromKey(AccountPrefs.librarySortMode)
         librarySortDesc = AccountPrefs.librarySortDesc
@@ -1283,13 +1273,6 @@ class MainActivity : AppCompatActivity() {
                 iconRes = R.drawable.ic_cached
             ),
             LibraryItem.SmartCard(
-                id = SmartLibraryId.DOWNLOADS,
-                title = "Downloads",
-                subtitle = downloadsCardLabel,
-                gradientRes = R.drawable.bg_grad_downloads,
-                iconRes = R.drawable.ic_download
-            ),
-            LibraryItem.SmartCard(
                 id = SmartLibraryId.TOP_100,
                 title = "My top 100",
                 subtitle = "Most played",
@@ -1497,16 +1480,9 @@ class MainActivity : AppCompatActivity() {
     // ---- SMART LIBRARY & COLLECTION BOTTOM SHEETS ----
 
     private fun openSmartLibrarySheet(smartId: SmartLibraryId) {
-        // Downloads get their own page: a download is a transfer with state — bytes, speed, a pause
-        // button — not just a row in a list, so SongAdapter cannot describe it and a sheet is too small.
-        if (smartId == SmartLibraryId.DOWNLOADS) {
-            openDownloadsPage()
-            return
-        }
         val title = when (smartId) {
             SmartLibraryId.LIKED -> "Liked Songs"
             SmartLibraryId.CACHED -> "Cached Offline"
-            SmartLibraryId.DOWNLOADS -> "Downloads"
             SmartLibraryId.TOP_100 -> "My Top 100"
             SmartLibraryId.HISTORY -> "Listening History"
         }
@@ -1571,7 +1547,6 @@ class MainActivity : AppCompatActivity() {
                     SmartLibraryId.CACHED -> {
                         libraryDb.getSongsByVideoIds(DirectAudioCache.getCachedVideoIds())
                     }
-                    SmartLibraryId.DOWNLOADS -> emptyList()
                     SmartLibraryId.TOP_100 -> {
                         libraryDb.getTopPlayedSongs(100)
                     }
@@ -1593,42 +1568,6 @@ class MainActivity : AppCompatActivity() {
                 sheetAdapter.submitSongs(songs, favoriteUrls)
             }
         }
-    }
-
-    /**
-     * Downloads opens as a page rather than a sheet.
-     *
-     * A sheet is sized for a decision that takes seconds; a download list is watched for minutes, with an
-     * in-progress block and a saved block that both need room, plus a Shuffle / Play all header. Half a
-     * screen made all of that scroll under a thumb that was only trying to read a percentage.
-     */
-    private fun openDownloadsPage() {
-        startActivity(Intent(this, DownloadsActivity::class.java))
-    }
-
-    /**
-     * Rebuilds the Downloads card subtitle off the main thread.
-     *
-     * [DownloadStore.finishedBytes] stats real files, which is the only number worth showing — a row's
-     * stored length can be an estimate — and stat-ing it on the main thread would hitch the tab animation.
-     */
-    private fun queueDownloadsRefresh() {
-        Thread {
-            val store = DownloadStore.get(this)
-            val tasks = runCatching { store.all() }.getOrDefault(emptyList())
-            val active = tasks.count { it.isInFlight }
-            val saved = tasks.count { it.state == DownloadState.DONE }
-            val bytes = runCatching { store.finishedBytes() }.getOrDefault(0L)
-            val label = buildString {
-                if (active > 0) append("$active active · ")
-                append("$saved saved")
-                if (bytes > 0L) append(" · ${DownloadFormat.bytes(bytes)}")
-            }
-            runOnUiThread {
-                downloadsCardLabel = label
-                if (currentTab == MainTab.LIBRARY) renderLibraryItems()
-            }
-        }.start()
     }
 
     /**

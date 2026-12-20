@@ -13,8 +13,6 @@ import com.sonicpulse.music.data.AccountPrefs
 import com.sonicpulse.music.data.NetworkClient
 import com.sonicpulse.music.data.SonicPulseEngine
 import com.sonicpulse.music.player.DirectAudioCache
-import com.sonicpulse.music.player.DownloadEngine
-import com.sonicpulse.music.player.DownloadNotifier
 import com.sonicpulse.music.player.PlaybackStateStore
 import okhttp3.OkHttp
 import java.io.File
@@ -56,11 +54,6 @@ class SonicPulseApp : Application(), ImageLoaderFactory {
         }
         AccountPrefs.init(applicationContext)
         DirectAudioCache.init(applicationContext)
-        // Downloads resume across reboots, so the queue is loaded before the UI can ask for it. The
-        // channel is created here rather than at first download so a stalled task from a previous session
-        // can post its "paused" notification without the service being started first.
-        DownloadEngine.init(applicationContext)
-        DownloadNotifier.ensureChannel(applicationContext)
         SonicPulseEngine.init(applicationContext)
 
         // Warm the resume snapshot (so the mini-player can show the exact stop position the

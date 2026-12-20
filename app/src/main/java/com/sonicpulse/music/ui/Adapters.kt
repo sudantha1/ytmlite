@@ -729,7 +729,7 @@ class HomeFeedAdapter(
 
 // ---- 5. Metrolist-Style Library Adapter (Grid + List + Smart Gradient Cards + DiffUtil) ----
 
-enum class SmartLibraryId { LIKED, CACHED, DOWNLOADS, TOP_100, HISTORY }
+enum class SmartLibraryId { LIKED, CACHED, TOP_100, HISTORY }
 
 sealed class LibraryItem {
     data class SmartCard(

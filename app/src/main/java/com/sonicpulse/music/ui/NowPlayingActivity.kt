@@ -50,14 +50,9 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.sonicpulse.music.R
 import com.sonicpulse.music.data.AccountPrefs
 import com.sonicpulse.music.data.BrowseCardItem
-import com.sonicpulse.music.data.DownloadState
-import com.sonicpulse.music.data.DownloadStore
-import com.sonicpulse.music.data.DownloadTask
 import com.sonicpulse.music.data.LibraryDatabase
 import com.sonicpulse.music.data.SongItem
 import com.sonicpulse.music.data.SonicPulseEngine
-import com.sonicpulse.music.player.DownloadEngine
-import com.sonicpulse.music.player.DownloadNotifier
 import com.sonicpulse.music.player.PlaybackService
 import com.sonicpulse.music.player.PlaybackStateStore
 import com.sonicpulse.music.player.SleepTimerManager
@@ -565,12 +560,6 @@ class NowPlayingActivity : AppCompatActivity() {
     }
 
     private fun showSongOptions() {
-        // The download row changes with the task's state, and dispatch is by label rather than position
-        // precisely because of that: a positional when(index) would fire the wrong handler the moment the
-        // row appears or disappears.
-        val song = currentSong()
-        val downloadVideoId = song?.videoId?.takeIf { it.isNotBlank() }
-        val downloadLabel = downloadVideoId?.let { downloadActionLabel(it) }
         val actions = mutableListOf(
             "Song details" to R.drawable.ic_lyrics,
             "Start radio" to R.drawable.ic_trending,
@@ -579,12 +568,6 @@ class NowPlayingActivity : AppCompatActivity() {
             "Sleep timer" to R.drawable.ic_timer,
             "Up next" to R.drawable.ic_queue
         )
-        if (downloadLabel != null) {
-            actions.add(3, downloadLabel to R.drawable.ic_download)
-            // A route to the page itself, so a song that is already downloading is one tap away from its
-            // progress rather than from another toggle of the same row.
-            actions.add(4, "Downloads" to R.drawable.ic_download_done)
-        }
         val sheet = BottomSheetDialog(this)
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -634,13 +617,6 @@ class NowPlayingActivity : AppCompatActivity() {
                         "Share" -> btnShare.performClick()
                         "Sleep timer" -> showSleepTimerDialog()
                         "Up next" -> showQueueBottomSheet()
-                        "Downloads" ->
-                            startActivity(Intent(this@NowPlayingActivity, DownloadsActivity::class.java))
-                        downloadLabel -> {
-                            if (song != null && downloadVideoId != null) {
-                                toggleDownload(song, downloadVideoId)
-                            }
-                        }
                     }
                 }
             }
@@ -661,101 +637,6 @@ class NowPlayingActivity : AppCompatActivity() {
         }
         sheet.setContentView(content)
         sheet.show()
-    }
-
-    /**
-     * The download row's text, which is the state machine read back to the user. Offering "Pause" on a
-     * running task and "Resume" on a stopped one is what makes it obvious a download survives being
-     * interrupted — an item that always says "Download" would imply starting the whole file again.
-     */
-    private fun downloadActionLabel(videoId: String): String =
-        when (DownloadStore.get(this).find(videoId)?.state) {
-            null -> "Download"
-            DownloadState.QUEUED -> "Queued · tap to pause"
-            DownloadState.RUNNING -> "Downloading · tap to pause"
-            DownloadState.PAUSED -> "Paused · tap to resume"
-            DownloadState.FAILED -> "Retry download"
-            DownloadState.DONE -> "Downloaded · tap to remove"
-        }
-
-    /** Starts, pauses, resumes, retries a download, or deletes the finished file. */
-    private fun toggleDownload(song: SongItem, videoId: String) {
-        val stored = DownloadStore.get(this).find(videoId)
-        when (stored?.state) {
-            null -> {
-                askForNotificationPermissionIfNeeded()
-                if (DownloadEngine.enqueue(song)) {
-                    Toast.makeText(
-                        this,
-                        "Download started — it saves to ${DownloadStore.get(this).publicLocation()}",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                } else {
-                    Toast.makeText(this, "Already downloaded", Toast.LENGTH_SHORT).show()
-                }
-            }
-            DownloadState.QUEUED, DownloadState.RUNNING -> {
-                DownloadEngine.pause(videoId)
-                Toast.makeText(this, "Paused — resume continues from where it stopped", Toast.LENGTH_SHORT).show()
-            }
-            DownloadState.PAUSED -> {
-                DownloadEngine.resume(videoId)
-                Toast.makeText(this, "Resuming download", Toast.LENGTH_SHORT).show()
-            }
-            DownloadState.FAILED -> {
-                DownloadEngine.retry(videoId)
-                Toast.makeText(this, "Retrying download", Toast.LENGTH_SHORT).show()
-            }
-            DownloadState.DONE -> {
-                DownloadEngine.removeDownload(videoId)
-                Toast.makeText(this, "Removed from this phone", Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
-
-    /**
-     * Plays a saved track through the controller. The media id stays the watch URL, so the data source
-     * recognises it and reads the downloaded file instead of resolving a stream — the row behaves exactly
-     * like any other track while being completely offline.
-     */
-    private fun openDownloadedTask(task: DownloadTask) {
-        val controller = mediaController
-        if (controller == null) {
-            DownloadNotifier.openExternally(this, task.contentUri)
-            return
-        }
-        val url = "https://www.youtube.com/watch?v=${task.videoId}"
-        val extras = Bundle().apply { putLong("durationSec", task.durationSec) }
-        val metadata = MediaMetadata.Builder()
-            .setTitle(task.title)
-            .setArtist(task.artist)
-            .setExtras(extras)
-            .apply { task.artUrl?.let { setArtworkUri(Uri.parse(it)) } }
-            .build()
-        val item = MediaItem.Builder()
-            .setMediaId(url)
-            .setUri(url)
-            .setMediaMetadata(metadata)
-            .build()
-        controller.setMediaItems(listOf(item), 0, 0L)
-        controller.prepare()
-        controller.play()
-        finish()
-    }
-
-    /**
-     * Android 13+ hides every download notification until the user allows them, and the notification is the
-     * only place progress exists once the app is closed — so it is asked for at the moment it becomes
-     * relevant rather than at launch.
-     */
-    private fun askForNotificationPermissionIfNeeded() {
-        if (android.os.Build.VERSION.SDK_INT < 33) return
-        val granted = androidx.core.content.ContextCompat.checkSelfPermission(
-            this, android.Manifest.permission.POST_NOTIFICATIONS
-        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        if (!granted) {
-            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 4211)
-        }
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
@@ -1469,7 +1350,7 @@ class NowPlayingActivity : AppCompatActivity() {
      * rows in the artwork accent, and a fade so it does not just appear.
      */
     /**
-     * The row menu, now shared with the Downloads page.
+     * The row menu, built from the same rounded card the rest of the app uses.
      *
      * It lives in [RowMenu] rather than here because both screens need the identical panel — window-shaped
      * background for the shadow, right-aligned against the anchor, fade in — and a second copy is how the

@@ -24,7 +24,7 @@ data class RowAction(
 )
 
 /**
- * The app's rounded row menu, shared by the player and the Downloads page.
+ * The app's rounded row menu: one place for the card, the row tints and the dismiss behaviour.
  *
  * Extracted from NowPlayingActivity rather than reimplemented here because the details are what make it
  * read as designed rather than as a default popup: the card shape goes on the window background (that is
