@@ -7,6 +7,13 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Downloads: the foreground service that keeps a transfer alive with the screen off. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- MediaStore needs no storage permission on API 29+; the public Music folder is written directly
+         only on 26-28, so the legacy permission is capped there rather than asked for on modern devices. -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
 
     <application
         android:name=".SonicPulseApp"
@@ -49,6 +56,11 @@
             android:name=".data.potoken.PoTokenService"
             android:exported="false"
             android:process=":potoken" />
+
+        <service
+            android:name=".player.DownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <service
             android:name=".player.PlaybackService"

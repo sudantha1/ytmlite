@@ -78,6 +78,7 @@ import com.sonicpulse.music.data.SongItem
 import com.sonicpulse.music.data.SonicPulseEngine
 import com.sonicpulse.music.player.DirectAudioCache
 import com.sonicpulse.music.player.SoundState
+import com.sonicpulse.music.player.DownloadNotifier
 import com.sonicpulse.music.player.PlaybackService
 import com.sonicpulse.music.ui.AppDialogs
 import com.sonicpulse.music.ui.startMarqueeOnOverflow
@@ -91,7 +92,12 @@ import com.sonicpulse.music.ui.SearchResultAdapter
 import com.sonicpulse.music.ui.SearchSuggestionAdapter
 import com.sonicpulse.music.ui.SearchSuggestionRow
 import com.sonicpulse.music.ui.SettingsActivity
+import com.sonicpulse.music.data.DownloadFormat
+import com.sonicpulse.music.data.DownloadState
+import com.sonicpulse.music.data.DownloadStore
+import com.sonicpulse.music.data.DownloadTask
 import com.sonicpulse.music.ui.SmartLibraryId
+import com.sonicpulse.music.ui.DownloadsSheet
 import com.sonicpulse.music.ui.SongAdapter
 import com.sonicpulse.music.ui.SoundTabView
 import kotlinx.coroutines.Dispatchers
@@ -215,6 +221,7 @@ class MainActivity : AppCompatActivity() {
 
     // Home State (Pre-cached + Infinite Pagination)
     private var currentTab = MainTab.HOME
+    private var downloadsCardLabel = "tap to view"
     private var favoriteUrls: Set<String> = emptySet()
     private var homeChips: List<HomeChip> = emptyList()
     private var activeHomeChipIndex = -1
@@ -342,6 +349,18 @@ class MainActivity : AppCompatActivity() {
         DirectAudioCache.init(this)
         SonicPulseEngine.init(this)
         libraryDb = LibraryDatabase.get(this)
+        // The Downloads card has to count real files, not rows, so it refreshes whenever the transfer
+        // state moves rather than only when the tab is opened — a download finishing behind the sheet
+        // should be reflected the next time the library is looked at.
+        DownloadStore.get(this).addListener { queueDownloadsRefresh() }
+        queueDownloadsRefresh()
+        // A cold start from a download notification lands on the Downloads list rather than the home tab.
+        window.decorView.post {
+            if (intent?.dataString == DownloadNotifier.DEEP_LINK_DOWNLOADS) {
+                switchTab(MainTab.LIBRARY)
+                openDownloadsSheet()
+            }
+        }
 
         librarySortMode = SortMode.fromKey(AccountPrefs.librarySortMode)
         librarySortDesc = AccountPrefs.librarySortDesc
@@ -790,6 +809,16 @@ class MainActivity : AppCompatActivity() {
         } else {
             @Suppress("DEPRECATION")
             overridePendingTransition(R.anim.slide_in_up, R.anim.stay_still)
+        }
+    }
+
+    /** Tapped from the download notification: land on the list the user was watching. */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.dataString == DownloadNotifier.DEEP_LINK_DOWNLOADS) {
+            switchTab(MainTab.LIBRARY)
+            openDownloadsSheet()
         }
     }
 
@@ -1273,6 +1302,13 @@ class MainActivity : AppCompatActivity() {
                 iconRes = R.drawable.ic_cached
             ),
             LibraryItem.SmartCard(
+                id = SmartLibraryId.DOWNLOADS,
+                title = "Downloads",
+                subtitle = downloadsCardLabel,
+                gradientRes = R.drawable.bg_grad_downloads,
+                iconRes = R.drawable.ic_download
+            ),
+            LibraryItem.SmartCard(
                 id = SmartLibraryId.TOP_100,
                 title = "My top 100",
                 subtitle = "Most played",
@@ -1480,9 +1516,16 @@ class MainActivity : AppCompatActivity() {
     // ---- SMART LIBRARY & COLLECTION BOTTOM SHEETS ----
 
     private fun openSmartLibrarySheet(smartId: SmartLibraryId) {
+        // Downloads get their own sheet: a download is a transfer with state — bytes, speed, a pause
+        // button — not just a row in a list, so SongAdapter cannot describe it.
+        if (smartId == SmartLibraryId.DOWNLOADS) {
+            openDownloadsSheet()
+            return
+        }
         val title = when (smartId) {
             SmartLibraryId.LIKED -> "Liked Songs"
             SmartLibraryId.CACHED -> "Cached Offline"
+            SmartLibraryId.DOWNLOADS -> "Downloads"
             SmartLibraryId.TOP_100 -> "My Top 100"
             SmartLibraryId.HISTORY -> "Listening History"
         }
@@ -1547,6 +1590,7 @@ class MainActivity : AppCompatActivity() {
                     SmartLibraryId.CACHED -> {
                         libraryDb.getSongsByVideoIds(DirectAudioCache.getCachedVideoIds())
                     }
+                    SmartLibraryId.DOWNLOADS -> emptyList()
                     SmartLibraryId.TOP_100 -> {
                         libraryDb.getTopPlayedSongs(100)
                     }
@@ -1567,6 +1611,53 @@ class MainActivity : AppCompatActivity() {
                 rv.visibility = View.VISIBLE
                 sheetAdapter.submitSongs(songs, favoriteUrls)
             }
+        }
+    }
+
+    private fun openDownloadsSheet() {
+        DownloadsSheet.show(this) { task -> playDownloaded(task) }
+    }
+
+    /**
+     * Rebuilds the Downloads card subtitle off the main thread.
+     *
+     * [DownloadStore.finishedBytes] stats real files, which is the only number worth showing — a row's
+     * stored length can be an estimate — and stat-ing it on the main thread would hitch the tab animation.
+     */
+    private fun queueDownloadsRefresh() {
+        Thread {
+            val store = DownloadStore.get(this)
+            val tasks = runCatching { store.all() }.getOrDefault(emptyList())
+            val active = tasks.count { it.isInFlight }
+            val saved = tasks.count { it.state == DownloadState.DONE }
+            val bytes = runCatching { store.finishedBytes() }.getOrDefault(0L)
+            val label = buildString {
+                if (active > 0) append("$active active · ")
+                append("$saved saved")
+                if (bytes > 0L) append(" · ${DownloadFormat.bytes(bytes)}")
+            }
+            runOnUiThread {
+                downloadsCardLabel = label
+                if (currentTab == MainTab.LIBRARY) renderLibraryItems()
+            }
+        }.start()
+    }
+
+    /** Plays a saved song through the normal queue: the data source reads it from disk, not the network. */
+    private fun playDownloaded(task: DownloadTask) {
+        lifecycleScope.launch {
+            val song = withContext(Dispatchers.IO) {
+                libraryDb.getSongsByVideoIds(listOf(task.videoId)).firstOrNull()
+                    ?: SongItem(
+                        videoId = task.videoId,
+                        title = task.title,
+                        artist = task.artist,
+                        url = "https://www.youtube.com/watch?v=${task.videoId}",
+                        thumbnailUrl = task.artUrl,
+                        durationSec = task.durationSec
+                    )
+            }
+            playQueue(listOf(song), 0)
         }
     }
 

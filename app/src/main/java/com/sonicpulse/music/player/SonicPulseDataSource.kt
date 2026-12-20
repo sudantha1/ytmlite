@@ -88,6 +88,18 @@ class SonicPulseDataSource(
 
         val videoId = SongItem.extractVideoId(raw)
 
+        // 0. A downloaded track is a file the user owns: read it straight from disk. This comes before the
+        // cache lookup and before resolving, so a saved song plays with no network, no resolver round-trip,
+        // and no risk of an expired URL — and it still plays when the cache budget has evicted its copy.
+        runCatching { DownloadEngine.localUriFor(videoId) }.getOrNull()?.let { downloaded ->
+            val source = streamPool.getOrCreate("download:$videoId") {
+                DownloadedMediaSource(context, downloaded)
+            }
+            val wrapped = BufferedAudioDataSource(SeekableMediaDataSource(source, isNetwork = false))
+            delegateDataSource = wrapped
+            return wrapped.open(dataSpec)
+        }
+
         // 1. Instant zero-network playback if completely cached in DirectAudioCache
         DirectAudioCache.getCompleteFile(videoId)?.let { cachedFile ->
             val fileSource = streamPool.getOrCreate("cache:$videoId") { FileSeekableMediaSource(cachedFile) }
