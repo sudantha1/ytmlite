@@ -21,7 +21,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import okhttp3.Call
 import okhttp3.Request
 
 /**
@@ -56,10 +55,9 @@ object DownloadEngine {
 
     private const val MAX_CONCURRENT = 2
     private const val PROGRESS_MS = 400L
-    private const val SPEED_WINDOW_MS = 4_000L
     private const val DB_SAVE_STEP = 0.02
-    private const val READ_BUFFER = 64 * 1024
     private const val MAX_ATTEMPTS = 4
+    private const val MIN_SAVED_BYTES = 32L * 1024
 
     private lateinit var app: Context
     private val store: DownloadStore by lazy { DownloadStore.get(app) }
@@ -68,7 +66,7 @@ object DownloadEngine {
     private val lock = Any()
     private val running = HashSet<String>()
     private val waiting = ArrayDeque<String>()
-    private val activeCalls = HashMap<String, Call>()
+    private val activeControls = HashMap<String, DownloadControl>()
     private val pausedByUser = HashSet<String>()
 
     // Read by the UI thread on every refresh while the transfer thread writes it, so it is concurrent
@@ -80,16 +78,23 @@ object DownloadEngine {
     /** Everything the Downloads UI shows, live. */
     val tasks: StateFlow<List<DownloadTask>> = _tasks.asStateFlow()
 
-    private class Live(
-        var done: Long = 0L,
-        var total: Long = 0L,
-        var speed: Long = 0L,
-        var eta: Long = -1L,
-        var estimated: Boolean = false,
-        var windowStartMs: Long = 0L,
-        var windowStartBytes: Long = 0L,
+    /**
+     * Live progress for one transfer.
+     *
+     * Up to four chunk threads report into the same row now, so the numbers the UI reads are volatile
+     * rather than plain vars: an unsynchronised long can be read half-written, and a progress bar that
+     * occasionally shows garbage is exactly the kind of thing that makes a download look broken. The save
+     * timing is deliberately not volatile — a stale read there only delays a SQLite write.
+     */
+    private class Live {
+        @Volatile var done: Long = 0L
+        @Volatile var total: Long = 0L
+        @Volatile var speed: Long = 0L
+        @Volatile var eta: Long = -1L
+        @Volatile var estimated: Boolean = false
+        @Volatile var lastRefreshMs: Long = 0L
         var lastSaveFraction: Double = 0.0
-    )
+    }
 
     fun init(context: Context) {
         app = context.applicationContext
@@ -122,18 +127,27 @@ object DownloadEngine {
         return true
     }
 
+    /**
+     * Pauses without discarding anything. The transfer threads wait between reads and then report PAUSED,
+     * which is why this no longer cancels the socket and guesses at the cause afterwards.
+     */
     fun pause(videoId: String) {
-        synchronized(lock) {
+        val control = synchronized(lock) {
             pausedByUser.add(videoId)
-            activeCalls[videoId]?.cancel()
             waiting.remove(videoId)
+            activeControls[videoId]
         }
+        control?.pause()
         store.setState(videoId, DownloadState.PAUSED)
         refresh()
     }
 
     fun resume(videoId: String) {
-        synchronized(lock) { pausedByUser.remove(videoId) }
+        val control = synchronized(lock) {
+            pausedByUser.remove(videoId)
+            activeControls[videoId]
+        }
+        control?.resume()
         store.setState(videoId, DownloadState.QUEUED)
         DownloadService.start(app)
         refresh()
@@ -142,9 +156,14 @@ object DownloadEngine {
     }
 
     fun retry(videoId: String) {
-        // A failed transfer usually means an expired URL or a dead connection, and the staging file is
-        // still valid, so retrying resumes rather than starting over.
-        synchronized(lock) { pausedByUser.remove(videoId) }
+        // A failed transfer usually means an expired link or a dead connection, and the staging file plus
+        // its chunk plan are still valid, so retrying resumes from the missing chunks instead of starting
+        // over — and a fresh resolve runs first, because an expired URL only a new one can fix.
+        val control = synchronized(lock) {
+            pausedByUser.remove(videoId)
+            activeControls[videoId]
+        }
+        control?.resume()
         store.setState(videoId, DownloadState.QUEUED)
         DownloadService.start(app)
         refresh()
@@ -155,14 +174,15 @@ object DownloadEngine {
     /** Cancels and deletes everything on disk for this task. */
     fun cancel(videoId: String) {
         val task = store.find(videoId) ?: return
-        synchronized(lock) {
+        val control = synchronized(lock) {
             pausedByUser.add(videoId)
-            activeCalls[videoId]?.cancel()
-            activeCalls.remove(videoId)
             waiting.remove(videoId)
             liveProgress.remove(videoId)
             running.remove(videoId)
+            activeControls.remove(videoId)
         }
+        control?.cancel()
+        runCatching { File(store.stagingDir(), "$videoId.parts").delete() }
         store.deleteEverywhere(task)
         DownloadNotifier.dismissIfIdle(app)
         refresh()
@@ -203,7 +223,7 @@ object DownloadEngine {
     private fun releaseSlot(videoId: String) {
         synchronized(lock) {
             running.remove(videoId)
-            activeCalls.remove(videoId)
+            activeControls.remove(videoId)?.cancel()
         }
         pump()
     }
@@ -296,125 +316,96 @@ object DownloadEngine {
 
         store.saveStreamInfo(videoId, mime, if (sizeIsEstimated) 0L else declared, sizeIsEstimated)
 
-        // Resume offset: everything already on disk is asked for again with a Range request.
-        var offset = if (staged.isFile) staged.length() else 0L
-        if (declared > 0L && offset >= declared) {
-            // The file is already whole on disk — this attempt only has to publish it. Re-downloading
-            // here would double the user's data for a task that failed at the storage step last time.
+        // Anything already on disk is reused: the transfer checks the recorded chunk plan against the
+        // length the server reports now and skips the chunks that are whole, so a resume after a kill or a
+        // pause costs only what is actually missing.
+        if (declared > 0L && staged.isFile && staged.length() >= declared) {
+            // The file is already whole on disk — this attempt only has to publish it. Re-downloading here
+            // would double the user's data for a task that failed at the storage step last time.
             return if (finish(videoId, task, mime, extension, staged)) {
                 AttemptOutcome.DONE
             } else {
                 AttemptOutcome.STOPPED
             }
         }
+
         val live = synchronized(lock) {
             liveProgress.getOrPut(videoId) { Live() }.also {
-                it.done = offset
+                it.done = if (staged.isFile) staged.length() else 0L
                 it.total = if (declared > 0L) declared else estimatedTotal
                 it.estimated = sizeIsEstimated
-                it.windowStartMs = System.currentTimeMillis()
-                it.windowStartBytes = offset
+                it.lastRefreshMs = System.currentTimeMillis()
             }
         }
 
-        val request = Request.Builder()
-            .url(stream.url)
-            .apply {
-                stream.headers.forEach { (key, value) -> header(key, value) }
-                // Identity encoding, or a transparent gzip would make the byte counts meaningless.
-                header("Accept-Encoding", "identity")
-                if (offset > 0L) header("Range", "bytes=$offset-")
-            }
-            .build()
-
-        val call = NetworkClient.directMediaHttpClient.newCall(request)
-        synchronized(lock) { activeCalls[videoId] = call }
-
-        call.execute().use { response ->
-            if (!response.isSuccessful && response.code != 206) {
-                val code = response.code
-                store.setState(videoId, DownloadState.FAILED, "Server replied $code")
-                // An expired or forbidden URL will not change by retrying; a rate limit, a timeout or a
-                // range the server refuses (416, after the file grew past the recorded length) will.
-                return if (code == 408 || code == 416 || code == 429 || code >= 500) {
-                    AttemptOutcome.INCOMPLETE
-                } else {
-                    AttemptOutcome.DONE
+        // Four chunk readers share one lease counter, and the control is what pause and cancel talk to.
+        // The meter inside credits only newly covered bytes, so a retried chunk cannot inflate the bar.
+        val control = DownloadControl()
+        synchronized(lock) { activeControls[videoId] = control }
+        val result = try {
+            DownloadTransfer.runInto(
+                NetworkClient.directMediaHttpClient,
+                stream,
+                staged,
+                declared,
+                control
+            ) { done, total, speed, eta ->
+                live.done = done
+                if (total > 0L) {
+                    live.total = total
+                    live.estimated = false
+                }
+                live.speed = speed
+                live.eta = eta
+                val fraction = if (live.total > 0L) done.toDouble() / live.total.toDouble() else 0.0
+                val now = System.currentTimeMillis()
+                if (now - live.lastRefreshMs >= PROGRESS_MS) {
+                    live.lastRefreshMs = now
+                    refresh()
+                }
+                if (fraction - live.lastSaveFraction >= DB_SAVE_STEP || (live.total > 0L && fraction >= 0.999)) {
+                    live.lastSaveFraction = fraction
+                    store.saveProgress(videoId, done, live.total, live.estimated)
                 }
             }
-            val status = response.code
-            if (status == 200 && offset > 0L) {
-                // No range support: the only correct move is to start the file again, not to append a
-                // whole copy onto the head of a partial one.
-                offset = 0L
-                live.done = 0L
-            }
-            val bodyLen = response.body?.contentLength() ?: -1L
-            val servedTotal = when {
-                status == 206 -> contentRangeTotal(response.header("Content-Range"))
-                    ?: (declared.takeIf { it > 0L } ?: if (bodyLen > 0L) offset + bodyLen else 0L)
-                else -> if (bodyLen > 0L) bodyLen else declared
-            }
-            if (servedTotal > 0L) {
-                live.total = servedTotal
-                live.estimated = false
-                store.saveStreamInfo(videoId, mime, servedTotal, false)
-            }
-            val body = response.body ?: run {
-                store.setState(videoId, DownloadState.FAILED, "Empty response")
-                return AttemptOutcome.DONE
-            }
-            val source = body.byteStream()
-            val sink = java.io.BufferedOutputStream(
-                java.io.FileOutputStream(staged, offset > 0L), READ_BUFFER
-            )
-            val buffer = ByteArray(READ_BUFFER)
-            var written = offset
-            var lastRefresh = System.currentTimeMillis()
-            try {
-                while (true) {
-                    val read = source.read(buffer)
-                    if (read < 0) break
-                    sink.write(buffer, 0, read)
-                    written += read
-                    val now = System.currentTimeMillis()
-                    if (live.windowStartMs == 0L || now - live.windowStartMs >= SPEED_WINDOW_MS) {
-                        // Close the window, fold its rate into a smoothed value, then restart it. Measuring
-                        // per read would show nothing but socket jitter; averaging since the start of the
-                        // file would hide a stall. A four-second window with smoothing tracks what the
-                        // progress bar is actually doing without twitching.
-                        val windowMs = now - live.windowStartMs
-                        if (windowMs > 0L && live.windowStartBytes >= 0L) {
-                            val instant = ((written - live.windowStartBytes) * 1000L) / windowMs
-                            live.speed = if (live.speed <= 0L) instant
-                            else (live.speed * 5L + instant * 3L) / 8L
-                        }
-                        live.windowStartMs = now
-                        live.windowStartBytes = written
-                    }
-                    live.eta = if (live.total > 0L && live.speed > 0L) {
-                        ((live.total - written) / live.speed).coerceAtLeast(0L)
-                    } else {
-                        -1L
-                    }
-                    live.done = written
-                    val fraction = if (live.total > 0L) written.toDouble() / live.total.toDouble() else 0.0
-                    if (now - lastRefresh >= PROGRESS_MS) {
-                        lastRefresh = now
-                        refresh()
-                    }
-                    if (fraction - live.lastSaveFraction >= DB_SAVE_STEP ||
-                        (live.total > 0L && fraction >= 0.999)
-                    ) {
-                        live.lastSaveFraction = fraction
-                        store.saveProgress(videoId, written, live.total, live.estimated)
-                    }
+        } finally {
+            synchronized(lock) { activeControls.remove(videoId) }
+        }
+
+        // What the server actually said wins over what the resolver guessed, because a percentage measured
+        // against a lie is worse than one honestly labelled as an estimate.
+        if (result.totalBytes > 0L && result.totalBytes != declared) {
+            live.total = result.totalBytes
+            live.estimated = false
+            store.saveStreamInfo(videoId, canonicalMime(result.mimeType, extension), result.totalBytes, false)
+        }
+        refresh()
+
+        when (result.failure) {
+            DownloadFailure.NONE -> {
+                if (staged.length() < MIN_SAVED_BYTES) {
+                    store.setState(videoId, DownloadState.FAILED, "What arrived was too small to be a song")
+                    return AttemptOutcome.DONE
                 }
-                sink.flush()
-            } finally {
-                runCatching { sink.close() }
             }
-            if (live.total > 0L && written < live.total) return AttemptOutcome.INCOMPLETE
+            // A pause is an instruction, not a failure: the bytes stay, the row stays resumable, and no
+            // retry is burned on it.
+            DownloadFailure.PAUSED -> {
+                store.setState(videoId, DownloadState.PAUSED)
+                return AttemptOutcome.STOPPED
+            }
+            DownloadFailure.CANCELLED -> {
+                runCatching { staged.delete() }
+                return AttemptOutcome.STOPPED
+            }
+            else -> {
+                store.setState(
+                    videoId,
+                    DownloadState.FAILED,
+                    result.message ?: describeFailure(result.failure)
+                )
+                return if (result.failure.isRetryable) AttemptOutcome.INCOMPLETE else AttemptOutcome.DONE
+            }
         }
 
         // The row may have been removed while the last bytes were arriving (cancelled from the sheet or
@@ -428,6 +419,18 @@ object DownloadEngine {
         } else {
             AttemptOutcome.STOPPED
         }
+    }
+
+    /** A plain sentence for the failures that arrive without one of their own. */
+    private fun describeFailure(failure: DownloadFailure): String = when (failure) {
+        DownloadFailure.STORAGE_FULL -> "Not enough free space on this phone"
+        DownloadFailure.STORAGE_ACCESS -> "Storage permission denied — allow it to save files"
+        DownloadFailure.SEGMENTED -> "This stream can only be delivered in pieces, so it cannot be saved as a file"
+        DownloadFailure.NO_STREAM -> "Could not reach the stream"
+        DownloadFailure.URL_EXPIRED -> "The stream link expired before the file finished"
+        DownloadFailure.INCOMPLETE -> "Transfer stopped before the file was complete"
+        DownloadFailure.NETWORK -> "The connection dropped"
+        else -> "download failed"
     }
 
     /** Publish the staged file and close the task out. False when the row was left FAILED. */
@@ -538,12 +541,6 @@ object DownloadEngine {
                 ".webm" -> "audio/webm"
                 else -> "audio/mp4"
             }
-
-    /** "bytes 100-999/50000" -> 50000 */
-    private fun contentRangeTotal(header: String?): Long? {
-        val afterSlash = header?.substringAfterLast('/', "")?.trim()?.toLongOrNull() ?: return null
-        return afterSlash.takeIf { it > 0L }
-    }
 
     // ------------------------------------------------------------------ publishing
 
