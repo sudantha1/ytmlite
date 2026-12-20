@@ -250,7 +250,7 @@ class DownloadsActivity : AppCompatActivity() {
         val saved = tasks.filter { it.isFinished }
         val minutes = saved.sumOf { it.durationSec } / 60L
         val bytes = saved.sumOf { if (it.totalBytes > 0L) it.totalBytes else it.doneBytes }
-        tvMeta.text = when {
+        tvMeta?.text = when {
             selectMode -> "${selected.size} selected"
             tasks.isEmpty() -> "No downloads on this phone"
             else -> buildString {
@@ -547,14 +547,15 @@ class DownloadsActivity : AppCompatActivity() {
         )
         wrap.addView(row)
 
-        searchBox = LinearLayout(this).apply {
+        val box = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = solidRect(getColor(R.color.surface_elevated), dp(14))
             setPadding(dp(14), dp(4), dp(14), dp(4))
             visibility = View.GONE
         }
-        searchBox.addView(
+        searchBox = box
+        box.addView(
             ImageView(this).apply {
                 setImageResource(R.drawable.ic_search)
                 ImageViewCompat.setImageTintList(
@@ -563,7 +564,7 @@ class DownloadsActivity : AppCompatActivity() {
             },
             LinearLayout.LayoutParams(dp(18), dp(18))
         )
-        etSearch = EditText(this).apply {
+        val editor = EditText(this).apply {
             hint = "Filter downloaded songs"
             setTextColor(Color.WHITE)
             textSize = 15f
@@ -578,8 +579,9 @@ class DownloadsActivity : AppCompatActivity() {
                 }
             })
         }
-        searchBox.addView(
-            etSearch,
+        etSearch = editor
+        box.addView(
+            editor,
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginStart = dp(10)
             }
@@ -646,12 +648,15 @@ class DownloadsActivity : AppCompatActivity() {
         cornerRadius = radius.toFloat()
     }
 
-    private fun gradientRect(colors: IntArray, radius: Int): GradientDrawable = GradientDrawable().apply {
-        shape = GradientDrawable.RECTANGLE
-        orientation = GradientDrawable.Orientation.TL_BR
-        setColor(colors)
-        cornerRadius = radius.toFloat()
-    }
+    /**
+     * Built through the gradient constructor rather than setColor(IntArray): that setter is one of three
+     * overloads and Kotlin will not always choose the array one, while the constructor is unambiguous.
+     */
+    private fun gradientRect(colors: IntArray, radius: Int): GradientDrawable =
+        GradientDrawable(GradientDrawable.Orientation.TL_BR, colors).apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = radius.toFloat()
+        }
 
     private fun outlinedRect(color: Int, radius: Int): GradientDrawable = GradientDrawable().apply {
         shape = GradientDrawable.RECTANGLE
@@ -727,7 +732,7 @@ class DownloadsActivity : AppCompatActivity() {
             tail.visibility = if (selectable) View.GONE else View.VISIBLE
             if (!selectable) {
                 tail.addView(
-                    ImageView(context).apply {
+                    ImageView(this@DownloadsActivity).apply {
                         setImageResource(R.drawable.ic_more)
                         contentDescription = "More"
                         ImageViewCompat.setImageTintList(
@@ -762,7 +767,7 @@ class DownloadsActivity : AppCompatActivity() {
             tail.visibility = View.VISIBLE
             tail.removeAllViews()
             tail.addView(
-                TextView(context).apply {
+                TextView(this@DownloadsActivity).apply {
                     text = when (task.state) {
                         DownloadState.RUNNING -> "Pause"
                         DownloadState.QUEUED -> "Cancel"
