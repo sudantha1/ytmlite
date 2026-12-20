@@ -80,6 +80,7 @@ import com.sonicpulse.music.player.DirectAudioCache
 import com.sonicpulse.music.player.SoundState
 import com.sonicpulse.music.player.PlaybackService
 import com.sonicpulse.music.ui.AppDialogs
+import com.sonicpulse.music.ui.startMarqueeOnOverflow
 import com.sonicpulse.music.ui.ChipAdapter
 import com.sonicpulse.music.ui.HomeFeedAdapter
 import com.sonicpulse.music.ui.LibraryAdapter
@@ -306,6 +307,7 @@ class MainActivity : AppCompatActivity() {
             val cause = error.cause?.localizedMessage ?: error.localizedMessage ?: error.errorCodeName
             lastPlaybackError = "${error.errorCodeName}\n\n$cause"
             tvMiniArtist.text = "Playback error — tap to inspect"
+            tvMiniArtist.startMarqueeOnOverflow()
             syncPlayIcons(false)
         }
     }
@@ -2235,6 +2237,9 @@ class MainActivity : AppCompatActivity() {
             .substringBefore(' ')
             .takeIf { it.isNotBlank() && it.length <= 18 }
         tvHomeGreeting.text = firstName?.let { "$greeting, $it" } ?: greeting
+        // The greeting plus a name is routinely wider than the header column, and the name is the
+        // whole point of it — scrolling beats hiding the personal part behind an ellipsis.
+        tvHomeGreeting.startMarqueeOnOverflow()
 
         val playing = mediaController?.mediaMetadata?.title?.toString()?.takeIf { it.isNotBlank() }
         tvHomeSubtitle.text = when {
@@ -2242,6 +2247,7 @@ class MainActivity : AppCompatActivity() {
             AccountPrefs.isLoggedIn() -> "Synced with your YouTube Music account"
             else -> "Sign in to sync likes, history and playlists"
         }
+        tvHomeSubtitle.startMarqueeOnOverflow()
     }
 
     private fun syncPlayIcons(isPlaying: Boolean) {
@@ -2281,6 +2287,8 @@ class MainActivity : AppCompatActivity() {
         val md = controller.mediaMetadata
         tvMiniTitle.text = md.title ?: ""
         tvMiniArtist.text = md.artist ?: ""
+        tvMiniTitle.startMarqueeOnOverflow()
+        tvMiniArtist.startMarqueeOnOverflow()
         val vid = controller.currentMediaItem?.mediaId?.let { SongItem.extractVideoId(it) }.orEmpty()
         val thumbUrl = md.artworkUri?.toString()?.takeIf { it.isNotBlank() }
             ?: if (vid.length == 11) "https://i.ytimg.com/vi/$vid/hqdefault.jpg" else null
@@ -2294,6 +2302,8 @@ class MainActivity : AppCompatActivity() {
         // The docked pill mirrors the same artwork/labels so the cross-fade shows no stale text.
         tvDockTitle.text = md.title ?: ""
         tvDockArtist.text = md.artist ?: ""
+        tvDockTitle.startMarqueeOnOverflow()
+        tvDockArtist.startMarqueeOnOverflow()
         ivDockThumb.load(thumbUrl) {
             size(112, 112)
             crossfade(false)

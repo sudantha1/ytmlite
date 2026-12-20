@@ -119,9 +119,11 @@
                 android:id="@+id/tvNowTitle"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:ellipsize="end"
+                android:ellipsize="marquee"
+                android:marqueeRepeatLimit="marquee_forever"
+                android:scrollHorizontally="true"
+                android:singleLine="true"
                 android:letterSpacing="-0.01"
-                android:maxLines="1"
                 android:textColor="@color/text_primary"
                 android:textSize="25sp"
                 android:textStyle="bold" />
@@ -131,8 +133,10 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
-                android:ellipsize="end"
-                android:maxLines="1"
+                android:ellipsize="marquee"
+                android:marqueeRepeatLimit="marquee_forever"
+                android:scrollHorizontally="true"
+                android:singleLine="true"
                 android:textColor="@color/text_secondary"
                 android:textSize="15sp" />
         </LinearLayout>

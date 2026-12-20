@@ -447,6 +447,9 @@ class NowPlayingActivity : AppCompatActivity() {
         val md = c.mediaMetadata
         tvTitle.text = md.title ?: ""
         tvArtist.text = md.artist ?: ""
+        // Long titles and credit strings scroll into view rather than being cut at the column edge.
+        tvTitle.startMarqueeOnOverflow()
+        tvArtist.startMarqueeOnOverflow()
         tvContext.text = md.albumTitle?.toString()?.takeIf { it.isNotBlank() } ?: "Now playing"
 
         val mediaId = item?.mediaId
