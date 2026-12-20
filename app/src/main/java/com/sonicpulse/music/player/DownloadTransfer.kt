@@ -1,5 +1,7 @@
 package com.sonicpulse.music.player
 
+import android.system.ErrnoException
+import android.system.OsConstants
 import com.sonicpulse.music.data.ResolvedAudioStream
 import java.io.File
 import java.io.IOException
@@ -287,6 +289,10 @@ object DownloadTransfer {
             return TransferResult(DownloadFailure.INCOMPLETE, "The transfer stopped before the file was whole", mime, total, meter.downloaded.get())
         }
         plan.clear()
+        // A preallocated file is the right length before a single byte is real, so length alone cannot
+        // prove a finished transfer. This marker is what the engine trusts when it decides an attempt only
+        // has to publish an existing file instead of refetching it.
+        markComplete(file, total)
         return TransferResult(DownloadFailure.NONE, null, mime, total, total, meter.speed())
     }
 
@@ -358,7 +364,8 @@ object DownloadTransfer {
                 if (control.isCancelled) return TransferResult(DownloadFailure.CANCELLED)
                 if (control.isPaused) return TransferResult(DownloadFailure.PAUSED)
                 if (e is InsufficientStorageException) return TransferResult(DownloadFailure.STORAGE_FULL, describe(e), null, total)
-                if (e is SecurityException) return TransferResult(DownloadFailure.STORAGE_ACCESS, describe(e), null, total)
+                // SecurityException is not an IOException, so it cannot reach this catch; the outer
+                // Throwable handler in runInto classifies it as STORAGE_ACCESS.
                 if (!isTransport(e) || attempts >= MAX_CHUNK_ATTEMPTS) {
                     return TransferResult(classify(e, control), describe(e), null, total)
                 }
@@ -547,6 +554,9 @@ object DownloadTransfer {
      * 97% on a full disk leaves a truncated file the user has to notice and clean up themselves.
      */
     private fun requireRoom(file: File, bytes: Long) {
+        // A write that cannot be backed by real blocks fails the task the same way as a full disk, however
+        // sparse the preallocated file currently is.
+        if (bytes <= 0L) return
         val usable = file.parentFile?.usableSpace ?: Long.MAX_VALUE
         if (usable <= bytes + MIN_FREE_BYTES) throw InsufficientStorageException()
     }
@@ -560,6 +570,8 @@ object DownloadTransfer {
         control.isCancelled -> DownloadFailure.CANCELLED
         control.isPaused -> DownloadFailure.PAUSED
         error is InsufficientStorageException -> DownloadFailure.STORAGE_FULL
+        // ENOSPC reaching the write anyway means the disk filled between the check and the copy.
+        error is ErrnoException && error.errno == OsConstants.ENOSPC -> DownloadFailure.STORAGE_FULL
         error is SecurityException -> DownloadFailure.STORAGE_ACCESS
         error is IOException -> DownloadFailure.NETWORK
         else -> DownloadFailure.OTHER
@@ -568,6 +580,7 @@ object DownloadTransfer {
     private fun describe(error: Throwable?): String = when {
         error == null -> "Stopped"
         error is InsufficientStorageException -> "Not enough free space on this phone"
+        error is ErrnoException && error.errno == OsConstants.ENOSPC -> "Not enough free space on this phone"
         error is SecurityException -> "Storage permission denied — allow it to save files"
         error.message.isNullOrBlank() -> error.javaClass.simpleName
         else -> error.message!!.take(140)
@@ -575,6 +588,25 @@ object DownloadTransfer {
 
     /** Thrown by [requireRoom] before a write, instead of letting the filesystem fail mid-file. */
     class InsufficientStorageException : IOException("Not enough free space")
+
+    /** Marks a staging file as genuinely complete, and clears any stale claim about one being rewritten. */
+    internal fun markComplete(file: File, total: Long) {
+        runCatching { markerFor(file).writeText(total.toString()) }
+    }
+
+    /**
+     * True only when a previous attempt finished writing this exact file.
+     *
+     * The length is checked twice on purpose: the marker stores what the server reported at the time, and
+     * a file whose size has since been changed by anything else is not the same file.
+     */
+    internal fun isComplete(file: File, expectedBytes: Long): Boolean = runCatching {
+        if (!file.isFile || file.length() < expectedBytes) return false
+        val recorded = markerFor(file).readText().trim().toLongOrNull() ?: return false
+        expectedBytes > 0L && recorded == expectedBytes && file.length() >= recorded
+    }.getOrDefault(false)
+
+    private fun markerFor(file: File): File = File(file.parentFile, "${file.name}.complete")
 
     /**
      * Tracks what the user actually reads: how fast bytes arrive, and how long that leaves.

@@ -200,11 +200,6 @@ object DownloadEngine {
 
     fun removeDownload(videoId: String) = cancel(videoId)
 
-    /** Any download can be resumed from its staging file, so the byte count stays visible in the UI. */
-    fun stagedBytes(videoId: String): Long = runCatching {
-        store.stagingDir().listFiles()?.filter { it.name.startsWith(videoId) }?.sumOf { it.length() } ?: 0L
-    }.getOrDefault(0L)
-
     // ------------------------------------------------------------------ queue
 
     private fun pump() {
@@ -319,7 +314,7 @@ object DownloadEngine {
         // Anything already on disk is reused: the transfer checks the recorded chunk plan against the
         // length the server reports now and skips the chunks that are whole, so a resume after a kill or a
         // pause costs only what is actually missing.
-        if (declared > 0L && staged.isFile && staged.length() >= declared) {
+        if (declared > 0L && DownloadTransfer.isComplete(staged, declared)) {
             // The file is already whole on disk — this attempt only has to publish it. Re-downloading here
             // would double the user's data for a task that failed at the storage step last time.
             return if (finish(videoId, task, mime, extension, staged)) {
