@@ -226,11 +226,19 @@ object SonicPulseEngine {
     lateinit var streamResolver: StreamResolver
         private set
 
+    @Volatile
+    private var appContext: Context? = null
+
+    private data class CachedChipPage(val page: HomePageData, val fetchedAtMs: Long)
+    private val homeChipCache = LinkedHashMap<String, CachedChipPage>(8, 0.75f, true)
+    private val homeChipCacheLock = Any()
+
     fun init(context: Context) {
         if (initialized) return
         synchronized(this) {
             if (initialized) return
             val appCtx = context.applicationContext
+            appContext = appCtx
             AccountPrefs.init(appCtx)
             NetworkClient.init(appCtx)
 
@@ -319,6 +327,15 @@ object SonicPulseEngine {
         params: String? = null,
         browseId: String = "FEmusic_home"
     ): HomePageData = withContext(Dispatchers.IO) {
+        val isRootHome = params == null && browseId == "FEmusic_home"
+        val chipKey = if (!isRootHome) "$browseId:${params.orEmpty()}" else null
+        if (chipKey != null) {
+            val cached = synchronized(homeChipCacheLock) {
+                homeChipCache[chipKey]?.takeIf { System.currentTimeMillis() - it.fetchedAtMs < 120_000L }?.page
+            }
+            if (cached != null) return@withContext cached
+        }
+
         ensureVisitorDataIfNeeded()
         val response = innerTube.browse(
             YouTubeClient.WEB_REMIX,
@@ -330,10 +347,164 @@ object SonicPulseEngine {
         val text = response.bodyAsTextLimited(FEED_LIMIT_BYTES)
         val root = NetworkClient.sharedJson.parseToJsonElement(text).jsonObject
         val parsed = parseHomePage(root)
-        if (params == null && browseId == "FEmusic_home") {
-            saveCachedHomePage(parsed)
+        val personalized = if (isRootHome) {
+            personalizeHomePage(parsed)
+        } else {
+            parsed
         }
-        parsed
+
+        if (isRootHome) {
+            saveCachedHomePage(personalized)
+        } else if (chipKey != null && (personalized.sections.isNotEmpty() || personalized.speedDialSongs.isNotEmpty())) {
+            synchronized(homeChipCacheLock) {
+                while (homeChipCache.size >= 6) {
+                    homeChipCache.remove(homeChipCache.keys.first())
+                }
+                homeChipCache[chipKey] = CachedChipPage(personalized, System.currentTimeMillis())
+            }
+        }
+        personalized
+    }
+
+    /**
+     * Metrolist-inspired Home Feed personalization engine:
+     * - Builds a 27-slot Speed Dial (3 pages of 3x3) prioritizing Listen Again, local top-played
+     *   & favorites, Quick Picks, recent history, and round-robin filler from other API shelves.
+     * - Places Quick Picks as a 4-row snapping horizontal grid right below Speed Dial.
+     * - Injects Keep Listening and Forgotten Favorites from local playback history when available.
+     */
+    private fun personalizeHomePage(raw: HomePageData): HomePageData {
+        val db = appContext?.let { runCatching { LibraryDatabase.get(it) }.getOrNull() }
+        val localHistory = runCatching { db?.getHistory() }.getOrNull().orEmpty()
+        val localTopPlayed = runCatching { db?.getTopPlayedSongs(24) }.getOrNull().orEmpty()
+        val localFavorites = runCatching { db?.getFavorites() }.getOrNull().orEmpty()
+
+        val allApiSections = raw.sections.toMutableList()
+
+        // Identify key API shelves
+        val listenAgainIdx = allApiSections.indexOfFirst {
+            it.title.contains("listen again", ignoreCase = true) ||
+                it.title.contains("keep listening", ignoreCase = true)
+        }
+        val quickPicksIdx = allApiSections.indexOfFirst {
+            it.title.contains("quick picks", ignoreCase = true)
+        }
+        val forgottenIdx = allApiSections.indexOfFirst {
+            it.title.contains("forgotten", ignoreCase = true)
+        }
+
+        val apiListenAgain = if (listenAgainIdx >= 0) allApiSections[listenAgainIdx].songs else emptyList()
+        val apiQuickPicks = if (quickPicksIdx >= 0) allApiSections[quickPicksIdx].songs else emptyList()
+        val apiForgotten = if (forgottenIdx >= 0) allApiSections[forgottenIdx].songs else emptyList()
+
+        // 1. Speed Dial pool (up to 27 items, Metrolist SpeedDialPolicy priority)
+        val speedDialPool = LinkedHashMap<String, SongItem>()
+        fun addSongs(list: List<SongItem>, limit: Int = Int.MAX_VALUE) {
+            var added = 0
+            for (s in list) {
+                if (speedDialPool.size >= 27 || added >= limit) break
+                if (s.videoId.isNotBlank() && speedDialPool.putIfAbsent(s.videoId, s) == null) {
+                    added++
+                }
+            }
+        }
+        addSongs(apiListenAgain, 9)
+        addSongs(localTopPlayed, 9)
+        addSongs(localFavorites, 6)
+        addSongs(raw.speedDialSongs, 12)
+        addSongs(apiQuickPicks, 12)
+        addSongs(localHistory, 8)
+        // Round-robin filler across remaining API shelves so all 27 tiles stay fresh and varied
+        val otherSongLists = allApiSections.map { it.songs }.filter { it.isNotEmpty() }
+        val maxShelfLen = otherSongLists.maxOfOrNull { it.size } ?: 0
+        for (i in 0 until maxShelfLen) {
+            if (speedDialPool.size >= 27) break
+            for (shelfSongs in otherSongLists) {
+                if (speedDialPool.size >= 27) break
+                shelfSongs.getOrNull(i)?.let { s ->
+                    if (s.videoId.isNotBlank()) speedDialPool.putIfAbsent(s.videoId, s)
+                }
+            }
+        }
+        val speedDial = speedDialPool.values.toList().take(27)
+
+        // 2. Build Metrolist-ordered shelves
+        val orderedSections = mutableListOf<HomeSection>()
+        val consumedIndices = mutableSetOf<Int>()
+
+        // Quick Picks (4-row Metrolist horizontal pager)
+        val quickPicksSongs = LinkedHashMap<String, SongItem>()
+        (apiQuickPicks + raw.speedDialSongs + localFavorites.take(8) + localTopPlayed.take(8))
+            .forEach { s -> if (s.videoId.isNotBlank()) quickPicksSongs.putIfAbsent(s.videoId, s) }
+        if (quickPicksSongs.size >= 4) {
+            if (quickPicksIdx >= 0 && allApiSections[quickPicksIdx].cards.isEmpty()) {
+                consumedIndices.add(quickPicksIdx)
+            }
+            orderedSections.add(
+                HomeSection(
+                    title = "Quick picks",
+                    songs = quickPicksSongs.values.toList().take(20),
+                    cards = emptyList(),
+                    isSongList = true,
+                )
+            )
+        }
+
+        // Keep Listening (compact carousel)
+        val keepListeningSongs = if (apiListenAgain.size >= 4) {
+            if (listenAgainIdx >= 0 && allApiSections[listenAgainIdx].cards.isEmpty()) {
+                consumedIndices.add(listenAgainIdx)
+            }
+            apiListenAgain
+        } else {
+            (localTopPlayed + localHistory).distinctBy { it.videoId }.take(15)
+        }
+        if (keepListeningSongs.size >= 4) {
+            orderedSections.add(
+                HomeSection(
+                    title = "Keep listening",
+                    songs = keepListeningSongs,
+                    cards = emptyList(),
+                    isSongList = false,
+                )
+            )
+        }
+
+        // Forgotten Favorites (carousel with Shuffle pill)
+        val recentIds = localHistory.take(10).mapTo(HashSet()) { it.videoId }
+        val forgottenSongs = if (apiForgotten.size >= 4) {
+            if (forgottenIdx >= 0 && allApiSections[forgottenIdx].cards.isEmpty()) {
+                consumedIndices.add(forgottenIdx)
+            }
+            apiForgotten
+        } else {
+            (localFavorites + localHistory.drop(10))
+                .distinctBy { it.videoId }
+                .filter { it.videoId !in recentIds }
+                .take(15)
+        }
+        if (forgottenSongs.size >= 4) {
+            orderedSections.add(
+                HomeSection(
+                    title = "Forgotten favorites",
+                    songs = forgottenSongs,
+                    cards = emptyList(),
+                    isSongList = false,
+                )
+            )
+        }
+
+        // Append remaining API shelves (New Releases, Similar To, Charts, Community Playlists, etc.)
+        allApiSections.forEachIndexed { idx, section ->
+            if (idx !in consumedIndices && (section.songs.isNotEmpty() || section.cards.isNotEmpty())) {
+                orderedSections.add(section)
+            }
+        }
+
+        return raw.copy(
+            speedDialSongs = speedDial,
+            sections = orderedSections,
+        )
     }
 
     suspend fun getHomeContinuation(

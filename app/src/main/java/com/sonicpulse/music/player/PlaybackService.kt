@@ -125,10 +125,10 @@ class PlaybackService : MediaSessionService() {
         // Keep startup latency low while requiring a few seconds of reserve before resuming from a stall.
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 30_000,
-                /* maxBufferMs = */ 60_000,
+                /* minBufferMs = */ 15_000,
+                /* maxBufferMs = */ 45_000,
                 /* bufferForPlaybackMs = */ 150,
-                /* bufferForPlaybackAfterRebufferMs = */ 5_000
+                /* bufferForPlaybackAfterRebufferMs = */ 2_000
             )
             .build()
 
@@ -222,9 +222,12 @@ class PlaybackService : MediaSessionService() {
                     val nextVideoId = SongItem.extractVideoId(player.getMediaItemAt(nextIndex).mediaId)
                     serviceScope.launch {
                         runCatching {
+                            val effective = com.sonicpulse.music.data.NetworkQualityMonitor.resolveEffectiveQuality(
+                                AccountPrefs.audioQuality
+                            )
                             SonicPulseEngine.streamResolver.resolve(
                                 videoId = nextVideoId,
-                                audioQuality = AccountPrefs.audioQuality
+                                audioQuality = effective
                             )
                         }
                     }

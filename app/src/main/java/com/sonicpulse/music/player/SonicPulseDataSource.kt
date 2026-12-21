@@ -271,6 +271,10 @@ private class SeekableMediaDataSource(
         return bytesRemaining
     }
 
+    private val isNetworkSource = isNetwork
+    private var sampleStartNs = 0L
+    private var sampleBytes = 0L
+
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
         if (bytesRemaining == 0L) return C.RESULT_END_OF_INPUT
@@ -279,10 +283,22 @@ private class SeekableMediaDataSource(
         } else {
             minOf(length.toLong(), bytesRemaining).toInt()
         }
+        if (isNetworkSource && sampleStartNs == 0L) {
+            sampleStartNs = System.nanoTime()
+        }
         val count = source.readAtMediaPosition(readPosition, buffer, offset, requested)
         if (count <= 0) return C.RESULT_END_OF_INPUT
         readPosition += count
         if (bytesRemaining != C.LENGTH_UNSET.toLong()) bytesRemaining -= count
+        if (isNetworkSource) {
+            sampleBytes += count
+            if (sampleBytes >= 64 * 1024L) {
+                val elapsedMs = (System.nanoTime() - sampleStartNs) / 1_000_000L
+                com.sonicpulse.music.data.NetworkQualityMonitor.recordTransfer(sampleBytes, elapsedMs)
+                sampleStartNs = System.nanoTime()
+                sampleBytes = 0L
+            }
+        }
         bytesTransferred(count)
         return count
     }

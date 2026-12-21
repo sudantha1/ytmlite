@@ -14,6 +14,7 @@ import com.sonicpulse.music.data.NetworkClient
 import com.sonicpulse.music.data.SonicPulseEngine
 import com.sonicpulse.music.player.DirectAudioCache
 import com.sonicpulse.music.player.PlaybackStateStore
+import kotlinx.coroutines.launch
 import okhttp3.OkHttp
 import java.io.File
 
@@ -55,6 +56,11 @@ class SonicPulseApp : Application(), ImageLoaderFactory {
         AccountPrefs.init(applicationContext)
         DirectAudioCache.init(applicationContext)
         SonicPulseEngine.init(applicationContext)
+        com.sonicpulse.music.data.NetworkQualityMonitor.init(applicationContext) {
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                runCatching { SonicPulseEngine.streamResolver.clearAll() }
+            }
+        }
         com.sonicpulse.music.download.SongDownloadManager.init(applicationContext)
 
         // Warm the resume snapshot (so the mini-player can show the exact stop position the

@@ -292,6 +292,18 @@ class StreamResolver(
             }
         }
 
+        // When LOW (Data saver) is requested, strictly prefer a real low-bitrate (~48-70 kbps)
+        // adaptive audio stream (Opus itag 249/250 or AAC itag 139) so slow networks never pull 148+ kbps.
+        if (audioQuality == AudioQuality.LOW) {
+            resolveDirectAdaptiveFormat(videoId, preferLowestBitrate = true)?.let { lowStream ->
+                Log.d(
+                    TAG,
+                    "Resolved strict LOW stream for $videoId via ${lowStream.clientName} itag=${lowStream.itag} bitrate=${lowStream.bitrate}"
+                )
+                return lowStream
+            }
+        }
+
         val tokenlessStream = if (
             WebPoTokenHealth.tokensRejected() &&
             WebPoTokenHealth.TOKENLESS_AUDIO_PROFILE !in excludedClients
@@ -320,8 +332,14 @@ class StreamResolver(
         )
 
         if (stream != null) {
-            Log.d(TAG, "Resolved $videoId via client=${stream.clientName} profile=${stream.profileId} sabr=${stream.sabrBootstrap != null}")
+            Log.d(TAG, "Resolved $videoId via client=${stream.clientName} profile=${stream.profileId} bitrate=${stream.bitrate} sabr=${stream.sabrBootstrap != null}")
             return stream.toResolvedAudioStream(videoId)
+        }
+
+        // Direct adaptive multi-client rescue for tracks where InnerTubeExtractor failed
+        resolveDirectAdaptiveFormat(videoId, preferLowestBitrate = audioQuality == AudioQuality.LOW)?.let { rescued ->
+            Log.d(TAG, "Rescued $videoId via direct adaptive fallback client=${rescued.clientName} itag=${rescued.itag}")
+            return rescued
         }
 
         // Android HLS fallback
@@ -341,6 +359,112 @@ class StreamResolver(
             reason = StreamResolveException.Reason.NO_PLAYABLE_STREAM,
             message = "No playable audio stream found"
         )
+    }
+
+    /**
+     * Queries direct adaptive audio formats from clients that return unencrypted direct URLs.
+     * Used in two cases:
+     * 1. Strict LOW (Data Saver) mode -> picks ~48-70 kbps (itag 249/139/250) instead of 148 kbps.
+     * 2. Multi-client rescue when InnerTubeExtractor fails on a song.
+     */
+    private suspend fun resolveDirectAdaptiveFormat(
+        videoId: String,
+        preferLowestBitrate: Boolean,
+    ): ResolvedAudioStream? {
+        val clients = listOf(
+            YouTubeClient.IOS,
+            YouTubeClient.ANDROID,
+            YouTubeClient.ANDROID_MUSIC,
+        )
+        for (client in clients) {
+            currentCoroutineContext().ensureActive()
+            val candidate = try {
+                val responseText = innerTube.player(client, videoId)
+                    .bodyAsTextLimited(4 * 1024 * 1024)
+                val root = NetworkClient.sharedJson.parseToJsonElement(responseText).jsonObject
+                val playability = (root["playabilityStatus"] as? JsonObject)
+                    ?.get("status")
+                    ?.let { (it as? JsonPrimitive)?.contentOrNull }
+                if (playability != null && playability != "OK") continue
+
+                val streamingData = root["streamingData"] as? JsonObject ?: continue
+                val formats = streamingData["adaptiveFormats"] as? kotlinx.serialization.json.JsonArray ?: continue
+                val durationSec = (root["videoDetails"] as? JsonObject)
+                    ?.get("lengthSeconds")
+                    ?.let { (it as? JsonPrimitive)?.contentOrNull?.toLongOrNull() }
+
+                data class DirectAudioCandidate(
+                    val url: String,
+                    val itag: Int,
+                    val mimeType: String,
+                    val bitrate: Int,
+                    val contentLength: Long?,
+                )
+
+                val audioFormats = formats.mapNotNull { el ->
+                    val obj = el as? JsonObject ?: return@mapNotNull null
+                    val url = (obj["url"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.startsWith("https://") }
+                        ?: return@mapNotNull null
+                    val mime = (obj["mimeType"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                    if (!mime.startsWith("audio/", ignoreCase = true)) return@mapNotNull null
+                    val itag = (obj["itag"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0
+                    val bitrate = (obj["averageBitrate"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+                        ?: (obj["bitrate"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+                        ?: 0
+                    val clen = (obj["contentLength"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()
+                    DirectAudioCandidate(url, itag, mime, bitrate, clen)
+                }
+
+                if (audioFormats.isEmpty()) continue
+
+                val chosen = if (preferLowestBitrate) {
+                    // Prefer Opus 249 (~50kbps), AAC 139 (~48kbps), Opus 250 (~70kbps), or lowest bitrate <= 96kbps
+                    audioFormats
+                        .filter { it.bitrate in 24_000..96_000 || it.itag in setOf(249, 139, 250, 599, 600) }
+                        .minWithOrNull(
+                            compareBy<DirectAudioCandidate>(
+                                {
+                                    when (it.itag) {
+                                        249 -> 0
+                                        139 -> 1
+                                        250 -> 2
+                                        600 -> 3
+                                        599 -> 4
+                                        else -> 5
+                                    }
+                                },
+                                { it.bitrate.takeIf { b -> b > 0 } ?: Int.MAX_VALUE }
+                            )
+                        )
+                        ?: audioFormats.minByOrNull { it.bitrate.takeIf { b -> b > 0 } ?: Int.MAX_VALUE }
+                } else {
+                    audioFormats.maxByOrNull { it.bitrate }
+                } ?: continue
+
+                ResolvedAudioStream(
+                    videoId = videoId,
+                    url = chosen.url,
+                    headers = mapOf("User-Agent" to client.userAgent),
+                    contentLengthBytes = chosen.contentLength,
+                    itag = chosen.itag,
+                    mimeType = chosen.mimeType.substringBefore(';').trim(),
+                    bitrate = chosen.bitrate.takeIf { it > 0 },
+                    durationSeconds = durationSec,
+                    clientName = client.clientName,
+                    profileId = "${client.clientName}_DIRECT_${if (preferLowestBitrate) "LOW" else "RESCUE"}",
+                    requireBoundedRange = true,
+                    useRangeChunks = false,
+                    expiresAtMs = System.currentTimeMillis() + 5 * 60_000L,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Direct adaptive check (${client.clientName}) failed for $videoId: ${e.message}")
+                null
+            }
+            if (candidate != null) return candidate
+        }
+        return null
     }
 
     private suspend fun resolveAndroidHlsFallback(videoId: String): ResolvedAudioStream? =
@@ -444,9 +568,9 @@ class StreamResolver(
 
     companion object {
         private const val TAG = "StreamResolver"
-        private const val RESOLVE_TIMEOUT_MS = 45_000L
-        private const val DIRECT_AUDIO_TIMEOUT_MS = 5_000L
-        private const val PREFERRED_CLIENT_TIMEOUT_MS = 20_000L
+        private const val RESOLVE_TIMEOUT_MS = 35_000L
+        private const val DIRECT_AUDIO_TIMEOUT_MS = 2_500L
+        private const val PREFERRED_CLIENT_TIMEOUT_MS = 18_000L
         private const val TOKENLESS_AUDIO_TIMEOUT_MS = 8_000L
         private const val FAILED_PROFILE_TTL_MS = 120_000L
         private const val FALLBACK_RESOURCE_TTL_MS = 5 * 60_000L

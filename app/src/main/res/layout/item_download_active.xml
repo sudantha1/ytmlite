@@ -52,7 +52,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="8dp"
-                    android:background="@drawable/bg_pill"
+                    android:background="@drawable/bg_dark_pill"
                     android:paddingHorizontal="8dp"
                     android:paddingVertical="2dp"
                     android:textColor="#FFB74D"

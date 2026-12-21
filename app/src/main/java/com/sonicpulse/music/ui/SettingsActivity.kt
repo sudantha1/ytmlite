@@ -105,6 +105,13 @@ class SettingsActivity : AppCompatActivity() {
     // ---- STREAM QUALITY ----
 
     private fun setupQualityOptions() {
+        val tvAutoDesc = findViewById<TextView>(R.id.tvQualityAutoDesc)
+        com.sonicpulse.music.data.NetworkQualityMonitor.init(applicationContext)
+        lifecycleScope.launch {
+            com.sonicpulse.music.data.NetworkQualityMonitor.snapshot.collect { snap ->
+                tvAutoDesc.text = "Adapts to network speed · ${snap.humanSummary()}"
+            }
+        }
         qualityRows.forEachIndexed { index, (row, check) ->
             row.setOnClickListener {
                 val quality = qualityValues[index]

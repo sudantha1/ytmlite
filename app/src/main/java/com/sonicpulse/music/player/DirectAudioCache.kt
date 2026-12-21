@@ -43,9 +43,11 @@ object DirectAudioCache {
 
     val isEnabled: Boolean get() = maxBytes > 0L
 
-    /** Quality applied to writes/reads right now (AUTO keeps the legacy file name). */
+    /** Effective quality applied to writes/reads right now (AUTO adapts to network speed). */
     val currentQuality: AudioQuality
-        get() = runCatching { AccountPrefs.audioQuality }.getOrDefault(AudioQuality.AUTO)
+        get() = runCatching {
+            com.sonicpulse.music.data.NetworkQualityMonitor.resolveEffectiveQuality(AccountPrefs.audioQuality)
+        }.getOrDefault(AudioQuality.AUTO)
 
     private fun fileNameFor(videoId: String, quality: AudioQuality): String {
         val safe = videoId.replace(Regex("[^A-Za-z0-9_-]"), "_")

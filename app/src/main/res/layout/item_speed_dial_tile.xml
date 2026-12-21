@@ -2,9 +2,10 @@
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="0dp"
     android:layout_height="108dp"
-    android:layout_margin="4dp"
+    android:layout_margin="3dp"
     android:layout_weight="1"
-    android:background="@drawable/bg_rounded"
+    android:background="@drawable/bg_speed_dial_tile"
+    android:clipToOutline="true"
     android:foreground="?attr/selectableItemBackground">
 
     <ImageView
@@ -15,9 +16,9 @@
 
     <View
         android:layout_width="match_parent"
-        android:layout_height="48dp"
+        android:layout_height="56dp"
         android:layout_gravity="bottom"
-        android:background="#AA0C0E12" />
+        android:background="@drawable/bg_speed_dial_scrim" />
 
     <TextView
         android:id="@+id/tvTileTitle"
@@ -25,10 +26,13 @@
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
         android:ellipsize="end"
-        android:maxLines="2"
-        android:paddingHorizontal="6dp"
-        android:paddingBottom="6dp"
+        android:maxLines="1"
+        android:paddingHorizontal="7dp"
+        android:paddingBottom="7dp"
+        android:shadowColor="#99000000"
+        android:shadowDy="1"
+        android:shadowRadius="2"
         android:textColor="#FFFFFF"
-        android:textSize="11sp"
+        android:textSize="12sp"
         android:textStyle="bold" />
 </FrameLayout>
