@@ -101,7 +101,8 @@ class DownloadsActivity : AppCompatActivity() {
         val root = findViewById<View>(R.id.downloadsRoot)
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
             val sys = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            v.setPadding(sys.left, sys.top, sys.right, sys.bottom)
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            v.setPadding(sys.left, sys.top, sys.right, maxOf(sys.bottom, ime.bottom))
             insets
         }
 
@@ -220,6 +221,7 @@ class DownloadsActivity : AppCompatActivity() {
                 closeSearch()
             } else {
                 llSearchBar.visibility = View.VISIBLE
+                findViewById<View>(R.id.llDownloadsHero)?.visibility = View.GONE
                 etSearch.requestFocus()
                 val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
                 imm?.showSoftInput(etSearch, InputMethodManager.SHOW_IMPLICIT)
@@ -441,6 +443,7 @@ class DownloadsActivity : AppCompatActivity() {
 
     private fun closeSearch() {
         llSearchBar.visibility = View.GONE
+        findViewById<View>(R.id.llDownloadsHero)?.visibility = View.VISIBLE
         etSearch.setText("")
         searchQuery = ""
         val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager

@@ -51,7 +51,8 @@
         <activity
             android:name=".ui.DownloadsActivity"
             android:exported="false"
-            android:launchMode="singleTop" />
+            android:launchMode="singleTop"
+            android:windowSoftInputMode="adjustResize" />
 
         <service
             android:name=".data.potoken.PoTokenService"

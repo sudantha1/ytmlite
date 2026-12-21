@@ -293,9 +293,16 @@ class StreamResolver(
         }
 
         // When LOW (Data saver) is requested, strictly prefer a real low-bitrate (~48-70 kbps)
-        // adaptive audio stream (Opus itag 249/250 or AAC itag 139) so slow networks never pull 148+ kbps.
+        // adaptive audio stream (Opus itag 249/250 or AAC itag 139).
+        // InnerTubeX's FormatSelectors filters audio/mp4 first for AudioQuality.LOW, which picks
+        // itag 140 (~131 kbps) even when 48-70 kbps Opus/AAC exists — so we explicitly select
+        // low-bitrate formats here from direct-URL clients first.
         if (audioQuality == AudioQuality.LOW) {
-            resolveDirectAdaptiveFormat(videoId, preferLowestBitrate = true)?.let { lowStream ->
+            resolveDirectAdaptiveFormat(
+                videoId = videoId,
+                preferLowestBitrate = true,
+                excludedClients = excludedClients,
+            )?.let { lowStream ->
                 Log.d(
                     TAG,
                     "Resolved strict LOW stream for $videoId via ${lowStream.clientName} itag=${lowStream.itag} bitrate=${lowStream.bitrate}"
@@ -337,7 +344,11 @@ class StreamResolver(
         }
 
         // Direct adaptive multi-client rescue for tracks where InnerTubeExtractor failed
-        resolveDirectAdaptiveFormat(videoId, preferLowestBitrate = audioQuality == AudioQuality.LOW)?.let { rescued ->
+        resolveDirectAdaptiveFormat(
+            videoId = videoId,
+            preferLowestBitrate = audioQuality == AudioQuality.LOW,
+            excludedClients = excludedClients,
+        )?.let { rescued ->
             Log.d(TAG, "Rescued $videoId via direct adaptive fallback client=${rescued.clientName} itag=${rescued.itag}")
             return rescued
         }
@@ -364,20 +375,27 @@ class StreamResolver(
     /**
      * Queries direct adaptive audio formats from clients that return unencrypted direct URLs.
      * Used in two cases:
-     * 1. Strict LOW (Data Saver) mode -> picks ~48-70 kbps (itag 249/139/250) instead of 148 kbps.
+     * 1. Strict LOW (Data Saver) mode -> picks ~48-70 kbps (itag 249/139/250) instead of 131-148 kbps.
      * 2. Multi-client rescue when InnerTubeExtractor fails on a song.
      */
     private suspend fun resolveDirectAdaptiveFormat(
         videoId: String,
         preferLowestBitrate: Boolean,
+        excludedClients: Set<String> = emptySet(),
     ): ResolvedAudioStream? {
         val clients = listOf(
+            YouTubeClient.ANDROID_VR_NO_AUTH,
+            YouTubeClient.ANDROID_VR_1_65_10,
+            YouTubeClient.VISIONOS_0_1,
+            YouTubeClient.VISIONOS,
+            YouTubeClient.TVHTML5_SIMPLY_EMBEDDED_PLAYER,
             YouTubeClient.IOS,
             YouTubeClient.ANDROID,
-            YouTubeClient.ANDROID_MUSIC,
         )
         for (client in clients) {
             currentCoroutineContext().ensureActive()
+            val profileId = "${client.clientName}_DIRECT_${if (preferLowestBitrate) "LOW" else "RESCUE"}"
+            if (profileId in excludedClients || client.clientName in excludedClients) continue
             val candidate = try {
                 val responseText = innerTube.player(client, videoId)
                     .bodyAsTextLimited(4 * 1024 * 1024)
@@ -418,25 +436,25 @@ class StreamResolver(
                 if (audioFormats.isEmpty()) continue
 
                 val chosen = if (preferLowestBitrate) {
-                    // Prefer Opus 249 (~50kbps), AAC 139 (~48kbps), Opus 250 (~70kbps), or lowest bitrate <= 96kbps
+                    // Strictly prefer ~48-70 kbps Opus/AAC (itag 249, 139, 250, 600, 599)
                     audioFormats
-                        .filter { it.bitrate in 24_000..96_000 || it.itag in setOf(249, 139, 250, 599, 600) }
+                        .filter { it.bitrate in 24_000..90_000 || it.itag in setOf(249, 139, 250, 600, 599) }
                         .minWithOrNull(
                             compareBy<DirectAudioCandidate>(
                                 {
                                     when (it.itag) {
-                                        249 -> 0
-                                        139 -> 1
-                                        250 -> 2
-                                        600 -> 3
-                                        599 -> 4
+                                        249 -> 0 // ~50 kbps Opus (best low-bitrate quality)
+                                        139 -> 1 // ~48 kbps AAC
+                                        250 -> 2 // ~70 kbps Opus
+                                        600 -> 3 // ~35 kbps Opus
+                                        599 -> 4 // ~32 kbps AAC
                                         else -> 5
                                     }
                                 },
                                 { it.bitrate.takeIf { b -> b > 0 } ?: Int.MAX_VALUE }
                             )
                         )
-                        ?: audioFormats.minByOrNull { it.bitrate.takeIf { b -> b > 0 } ?: Int.MAX_VALUE }
+                        ?: continue // If this client only had high-bitrate formats, try the next client
                 } else {
                     audioFormats.maxByOrNull { it.bitrate }
                 } ?: continue
@@ -451,7 +469,7 @@ class StreamResolver(
                     bitrate = chosen.bitrate.takeIf { it > 0 },
                     durationSeconds = durationSec,
                     clientName = client.clientName,
-                    profileId = "${client.clientName}_DIRECT_${if (preferLowestBitrate) "LOW" else "RESCUE"}",
+                    profileId = profileId,
                     requireBoundedRange = true,
                     useRangeChunks = false,
                     expiresAtMs = System.currentTimeMillis() + 5 * 60_000L,

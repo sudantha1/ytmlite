@@ -1114,9 +1114,12 @@ class NowPlayingActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val stream = withContext(Dispatchers.IO) {
                 runCatching {
+                    val effectiveQuality = com.sonicpulse.music.data.NetworkQualityMonitor.resolveEffectiveQuality(
+                        AccountPrefs.audioQuality
+                    )
                     SonicPulseEngine.streamResolver.resolve(
                         videoId = song.videoId,
-                        audioQuality = AccountPrefs.audioQuality
+                        audioQuality = effectiveQuality
                     )
                 }.getOrNull()
             }
