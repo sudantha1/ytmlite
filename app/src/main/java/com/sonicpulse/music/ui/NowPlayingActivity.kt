@@ -560,13 +560,38 @@ class NowPlayingActivity : AppCompatActivity() {
     }
 
     private fun showSongOptions() {
+        val song = currentSong()
+        val task = song?.let { com.sonicpulse.music.download.SongDownloadManager.getTask(it.videoId) }
+        val (downloadLabel, downloadIcon) = when (task?.status) {
+            com.sonicpulse.music.download.DownloadStatus.DOWNLOADING -> {
+                val pct = task.progressPercent
+                val label = if (pct >= 0) "Downloading ($pct%) • Pause" else "Downloading… • Pause"
+                label to R.drawable.ic_pause
+            }
+            com.sonicpulse.music.download.DownloadStatus.TAGGING ->
+                "Saving to Music…" to R.drawable.ic_download
+            com.sonicpulse.music.download.DownloadStatus.QUEUED ->
+                "Queued • Pause download" to R.drawable.ic_pause
+            com.sonicpulse.music.download.DownloadStatus.PAUSED -> {
+                val pct = task.progressPercent
+                val label = if (pct >= 0) "Paused ($pct%) • Resume" else "Resume download"
+                label to R.drawable.ic_play
+            }
+            com.sonicpulse.music.download.DownloadStatus.FAILED ->
+                "Download failed • Retry" to R.drawable.ic_download
+            com.sonicpulse.music.download.DownloadStatus.COMPLETED ->
+                "Downloaded • Remove" to R.drawable.ic_download_done
+            null -> "Download" to R.drawable.ic_download
+        }
+
         val actions = mutableListOf(
-            "Song details" to R.drawable.ic_lyrics,
-            "Start radio" to R.drawable.ic_trending,
-            "Add to playlist" to R.drawable.ic_add,
-            "Share" to R.drawable.ic_share,
-            "Sleep timer" to R.drawable.ic_timer,
-            "Up next" to R.drawable.ic_queue
+            "download" to (downloadLabel to downloadIcon),
+            "details" to ("Song details" to R.drawable.ic_lyrics),
+            "radio" to ("Start radio" to R.drawable.ic_trending),
+            "playlist" to ("Add to playlist" to R.drawable.ic_add),
+            "share" to ("Share" to R.drawable.ic_share),
+            "sleep" to ("Sleep timer" to R.drawable.ic_timer),
+            "queue" to ("Up next" to R.drawable.ic_queue),
         )
         val sheet = BottomSheetDialog(this)
         val content = LinearLayout(this).apply {
@@ -597,7 +622,8 @@ class NowPlayingActivity : AppCompatActivity() {
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
         })
-        actions.forEach { (label, icon) ->
+        actions.forEach { (id, pair) ->
+            val (label, icon) = pair
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -610,19 +636,25 @@ class NowPlayingActivity : AppCompatActivity() {
                 setPadding(dp(10), 0, dp(10), 0)
                 setOnClickListener {
                     sheet.dismiss()
-                    when (label) {
-                        "Song details" -> showSongDetails()
-                        "Start radio" -> startRadioFromCurrentSong()
-                        "Add to playlist" -> showAddToPlaylist()
-                        "Share" -> btnShare.performClick()
-                        "Sleep timer" -> showSleepTimerDialog()
-                        "Up next" -> showQueueBottomSheet()
+                    when (id) {
+                        "download" -> handleDownloadOptionClick(song)
+                        "details" -> showSongDetails()
+                        "radio" -> startRadioFromCurrentSong()
+                        "playlist" -> showAddToPlaylist()
+                        "share" -> btnShare.performClick()
+                        "sleep" -> showSleepTimerDialog()
+                        "queue" -> showQueueBottomSheet()
                     }
                 }
             }
+            val iconTint = if (id == "download" && task?.status == com.sonicpulse.music.download.DownloadStatus.COMPLETED) {
+                Color.parseColor("#FFB74D")
+            } else {
+                ContextCompat.getColor(this@NowPlayingActivity, R.color.text_secondary)
+            }
             val image = ImageView(this).apply {
                 setImageResource(icon)
-                ImageViewCompat.setImageTintList(this, ColorStateList.valueOf(ContextCompat.getColor(this@NowPlayingActivity, R.color.text_secondary)))
+                ImageViewCompat.setImageTintList(this, ColorStateList.valueOf(iconTint))
                 contentDescription = null
             }
             row.addView(image, LinearLayout.LayoutParams(dp(24), dp(24)))
@@ -637,6 +669,72 @@ class NowPlayingActivity : AppCompatActivity() {
         }
         sheet.setContentView(content)
         sheet.show()
+    }
+
+    private fun handleDownloadOptionClick(song: SongItem?) {
+        if (song == null || song.videoId.isBlank()) {
+            Toast.makeText(this, "No active track to download", Toast.LENGTH_SHORT).show()
+            return
+        }
+        requestDownloadPermissionsIfNeeded()
+        val mgr = com.sonicpulse.music.download.SongDownloadManager
+        mgr.init(applicationContext)
+        val existing = mgr.getTask(song.videoId)
+        when (existing?.status) {
+            com.sonicpulse.music.download.DownloadStatus.DOWNLOADING,
+            com.sonicpulse.music.download.DownloadStatus.QUEUED -> {
+                mgr.pause(song.videoId)
+                Toast.makeText(this, "Download paused", Toast.LENGTH_SHORT).show()
+            }
+            com.sonicpulse.music.download.DownloadStatus.TAGGING -> {
+                Toast.makeText(this, "Saving song to Music/SonicPulse…", Toast.LENGTH_SHORT).show()
+            }
+            com.sonicpulse.music.download.DownloadStatus.PAUSED -> {
+                mgr.resume(song.videoId)
+                Toast.makeText(this, "Resuming download…", Toast.LENGTH_SHORT).show()
+            }
+            com.sonicpulse.music.download.DownloadStatus.FAILED -> {
+                mgr.retry(song.videoId)
+                Toast.makeText(this, "Retrying download…", Toast.LENGTH_SHORT).show()
+            }
+            com.sonicpulse.music.download.DownloadStatus.COMPLETED -> {
+                AlertDialog.Builder(this)
+                    .setTitle("Remove download?")
+                    .setMessage("Delete \"${song.title}\" from device storage?")
+                    .setPositiveButton("Delete") { _, _ ->
+                        mgr.deleteDownloaded(song.videoId)
+                        Toast.makeText(this, "Removed download", Toast.LENGTH_SHORT).show()
+                    }
+                    .setNegativeButton("Open Downloads") { _, _ ->
+                        startActivity(Intent(this, DownloadsActivity::class.java))
+                    }
+                    .setNeutralButton("Cancel", null)
+                    .show()
+            }
+            null -> {
+                mgr.enqueue(song)
+                Toast.makeText(this, "Downloading \"${song.title}\"…", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun requestDownloadPermissionsIfNeeded() {
+        val needed = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
+            ContextCompat.checkSelfPermission(this, android.Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        }
+        if (needed.isNotEmpty()) {
+            androidx.core.app.ActivityCompat.requestPermissions(this, needed.toTypedArray(), 9021)
+        }
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()

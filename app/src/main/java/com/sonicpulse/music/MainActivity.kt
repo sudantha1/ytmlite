@@ -341,6 +341,7 @@ class MainActivity : AppCompatActivity() {
         SoundState.init(this)
         DirectAudioCache.init(this)
         SonicPulseEngine.init(this)
+        com.sonicpulse.music.download.SongDownloadManager.init(this)
         libraryDb = LibraryDatabase.get(this)
 
         librarySortMode = SortMode.fromKey(AccountPrefs.librarySortMode)
@@ -360,6 +361,14 @@ class MainActivity : AppCompatActivity() {
         refreshFavoriteUrls()
         updateAccountAvatars()
         updateLibraryToolbarUi()
+
+        lifecycleScope.launch {
+            com.sonicpulse.music.download.SongDownloadManager.tasks.collect {
+                if (currentTab == MainTab.LIBRARY) {
+                    renderLibraryItems()
+                }
+            }
+        }
 
         // 1. Render pre-cached Home UI IMMEDIATELY on launch (zero empty screen!)
         renderPreCachedHomeIfAvailable()
@@ -1257,6 +1266,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderLibraryItems() {
         val cachedIds = DirectAudioCache.getCachedVideoIds()
+        val allDownloads = com.sonicpulse.music.download.SongDownloadManager.tasks.value
+        val downloadedCount = allDownloads.count { it.status == com.sonicpulse.music.download.DownloadStatus.COMPLETED }
+        val activeDownloadCount = allDownloads.count { it.status.isPending }
+        val downloadedSubtitle = when {
+            activeDownloadCount > 0 && downloadedCount > 0 -> "$activeDownloadCount active • $downloadedCount offline"
+            activeDownloadCount > 0 -> "$activeDownloadCount downloading"
+            downloadedCount > 0 -> "$downloadedCount offline"
+            else -> "Offline songs"
+        }
         val smartCards = listOf(
             LibraryItem.SmartCard(
                 id = SmartLibraryId.LIKED,
@@ -1264,6 +1282,13 @@ class MainActivity : AppCompatActivity() {
                 subtitle = "${cachedLikedSongs.size} songs",
                 gradientRes = R.drawable.bg_grad_liked,
                 iconRes = R.drawable.ic_heart_filled
+            ),
+            LibraryItem.SmartCard(
+                id = SmartLibraryId.DOWNLOADED,
+                title = "Downloaded",
+                subtitle = downloadedSubtitle,
+                gradientRes = R.drawable.bg_grad_downloaded,
+                iconRes = R.drawable.ic_download
             ),
             LibraryItem.SmartCard(
                 id = SmartLibraryId.CACHED,
@@ -1480,8 +1505,13 @@ class MainActivity : AppCompatActivity() {
     // ---- SMART LIBRARY & COLLECTION BOTTOM SHEETS ----
 
     private fun openSmartLibrarySheet(smartId: SmartLibraryId) {
+        if (smartId == SmartLibraryId.DOWNLOADED) {
+            startActivity(Intent(this, com.sonicpulse.music.ui.DownloadsActivity::class.java))
+            return
+        }
         val title = when (smartId) {
             SmartLibraryId.LIKED -> "Liked Songs"
+            SmartLibraryId.DOWNLOADED -> "Downloaded"
             SmartLibraryId.CACHED -> "Cached Offline"
             SmartLibraryId.TOP_100 -> "My Top 100"
             SmartLibraryId.HISTORY -> "Listening History"
@@ -1543,6 +1573,9 @@ class MainActivity : AppCompatActivity() {
                             if (remote.isNotEmpty()) libraryDb.upsertRemoteLikedSongs(remote)
                         }
                         libraryDb.getFavorites()
+                    }
+                    SmartLibraryId.DOWNLOADED -> {
+                        emptyList()
                     }
                     SmartLibraryId.CACHED -> {
                         libraryDb.getSongsByVideoIds(DirectAudioCache.getCachedVideoIds())

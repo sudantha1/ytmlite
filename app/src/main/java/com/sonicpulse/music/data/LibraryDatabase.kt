@@ -4,6 +4,8 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import com.sonicpulse.music.download.DownloadRecord
+import com.sonicpulse.music.download.DownloadStatus
 import java.util.UUID
 
 class LibraryDatabase private constructor(context: Context) :
@@ -37,6 +39,7 @@ class LibraryDatabase private constructor(context: Context) :
         )
         createSearchHistoryTable(db)
         createLocalPlaylistsTables(db)
+        createDownloadsTable(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -49,6 +52,36 @@ class LibraryDatabase private constructor(context: Context) :
             }
             createLocalPlaylistsTables(db)
         }
+        if (oldVersion < 4) {
+            createDownloadsTable(db)
+        }
+    }
+
+    private fun createDownloadsTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS downloads (
+                video_id TEXT PRIMARY KEY,
+                url TEXT NOT NULL,
+                title TEXT NOT NULL,
+                artist TEXT NOT NULL,
+                album TEXT,
+                thumbnail_url TEXT,
+                artwork_path TEXT,
+                duration_sec INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL,
+                downloaded_bytes INTEGER NOT NULL DEFAULT 0,
+                total_bytes INTEGER NOT NULL DEFAULT 0,
+                file_path TEXT,
+                media_store_uri TEXT,
+                mime_type TEXT,
+                display_file_name TEXT,
+                error_message TEXT,
+                created_at INTEGER NOT NULL,
+                completed_at INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
     }
 
     private fun createSearchHistoryTable(db: SQLiteDatabase) {
@@ -345,6 +378,91 @@ class LibraryDatabase private constructor(context: Context) :
         writableDatabase.delete("search_history", null, null)
     }
 
+    // ---- Downloads ----
+
+    fun upsertDownload(record: DownloadRecord) {
+        val values = ContentValues().apply {
+            put("video_id", record.videoId)
+            put("url", SongItem.normalizeUrl(record.url.ifBlank { record.videoId }))
+            put("title", record.title)
+            put("artist", record.artist)
+            put("album", record.album)
+            put("thumbnail_url", record.thumbnailUrl)
+            put("artwork_path", record.artworkPath)
+            put("duration_sec", record.durationSec)
+            put("status", record.status.name)
+            put("downloaded_bytes", record.downloadedBytes)
+            put("total_bytes", record.totalBytes)
+            put("file_path", record.filePath)
+            put("media_store_uri", record.mediaStoreUri)
+            put("mime_type", record.mimeType)
+            put("display_file_name", record.displayFileName)
+            put("error_message", record.errorMessage)
+            put("created_at", record.createdAt)
+            put("completed_at", record.completedAt)
+        }
+        writableDatabase.insertWithOnConflict("downloads", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun getAllDownloads(): List<DownloadRecord> {
+        val list = ArrayList<DownloadRecord>()
+        readableDatabase.rawQuery(
+            """
+            SELECT video_id, url, title, artist, album, thumbnail_url, artwork_path, duration_sec,
+                   status, downloaded_bytes, total_bytes, file_path, media_store_uri, mime_type,
+                   display_file_name, error_message, created_at, completed_at
+            FROM downloads
+            ORDER BY CASE WHEN status = 'COMPLETED' THEN completed_at ELSE created_at END DESC
+            """.trimIndent(),
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(readDownloadRecord(c))
+            }
+        }
+        return list
+    }
+
+    fun getDownload(videoId: String): DownloadRecord? {
+        return readableDatabase.rawQuery(
+            """
+            SELECT video_id, url, title, artist, album, thumbnail_url, artwork_path, duration_sec,
+                   status, downloaded_bytes, total_bytes, file_path, media_store_uri, mime_type,
+                   display_file_name, error_message, created_at, completed_at
+            FROM downloads
+            WHERE video_id = ?
+            """.trimIndent(),
+            arrayOf(videoId)
+        ).use { c ->
+            if (c.moveToFirst()) readDownloadRecord(c) else null
+        }
+    }
+
+    fun deleteDownload(videoId: String) {
+        writableDatabase.delete("downloads", "video_id = ?", arrayOf(videoId))
+    }
+
+    private fun readDownloadRecord(c: android.database.Cursor): DownloadRecord = DownloadRecord(
+        videoId = c.getString(0),
+        url = c.getString(1),
+        title = c.getString(2),
+        artist = c.getString(3),
+        album = if (c.isNull(4)) null else c.getString(4),
+        thumbnailUrl = if (c.isNull(5)) null else c.getString(5),
+        artworkPath = if (c.isNull(6)) null else c.getString(6),
+        durationSec = c.getLong(7),
+        status = DownloadStatus.fromName(c.getString(8)),
+        downloadedBytes = c.getLong(9),
+        totalBytes = c.getLong(10),
+        filePath = if (c.isNull(11)) null else c.getString(11),
+        mediaStoreUri = if (c.isNull(12)) null else c.getString(12),
+        mimeType = if (c.isNull(13)) null else c.getString(13),
+        displayFileName = if (c.isNull(14)) null else c.getString(14),
+        errorMessage = if (c.isNull(15)) null else c.getString(15),
+        createdAt = c.getLong(16),
+        completedAt = c.getLong(17),
+    )
+
     private fun querySongs(sql: String, args: Array<String>? = null): List<SongItem> {
         val list = ArrayList<SongItem>()
         readableDatabase.rawQuery(sql, args).use { cursor ->
@@ -366,7 +484,7 @@ class LibraryDatabase private constructor(context: Context) :
     }
 
     companion object {
-        private const val DB_VERSION = 3
+        private const val DB_VERSION = 4
 
         @Volatile
         private var instance: LibraryDatabase? = null

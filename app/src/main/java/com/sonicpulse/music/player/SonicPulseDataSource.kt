@@ -88,6 +88,15 @@ class SonicPulseDataSource(
 
         val videoId = SongItem.extractVideoId(raw)
 
+        // 0. Instant zero-network playback if downloaded to device storage
+        com.sonicpulse.music.download.SongDownloadManager.openDownloadedMediaSource(context, videoId)?.let { dlSource ->
+            val pooled = streamPool.getOrCreate("download:$videoId") { dlSource }
+            if (pooled !== dlSource) runCatching { dlSource.close() }
+            val wrapped = BufferedAudioDataSource(SeekableMediaDataSource(pooled, isNetwork = false))
+            delegateDataSource = wrapped
+            return wrapped.open(dataSpec)
+        }
+
         // 1. Instant zero-network playback if completely cached in DirectAudioCache
         DirectAudioCache.getCompleteFile(videoId)?.let { cachedFile ->
             val fileSource = streamPool.getOrCreate("cache:$videoId") { FileSeekableMediaSource(cachedFile) }

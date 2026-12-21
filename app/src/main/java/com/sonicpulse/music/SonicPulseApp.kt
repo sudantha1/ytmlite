@@ -55,6 +55,7 @@ class SonicPulseApp : Application(), ImageLoaderFactory {
         AccountPrefs.init(applicationContext)
         DirectAudioCache.init(applicationContext)
         SonicPulseEngine.init(applicationContext)
+        com.sonicpulse.music.download.SongDownloadManager.init(applicationContext)
 
         // Warm the resume snapshot (so the mini-player can show the exact stop position the
         // moment the UI binds) and re-apply the cache budget if it changed while the process was
