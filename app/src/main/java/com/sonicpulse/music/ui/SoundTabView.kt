@@ -16,6 +16,7 @@ import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
 import com.sonicpulse.music.R
 import com.sonicpulse.music.player.SoundState
+import com.sonicpulse.music.ui.motion.Motion
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -52,6 +53,9 @@ class SoundTabView(context: Context) : ScrollView(context) {
     private val rows = LinkedHashMap<String, Row>()
 
     private lateinit var masterSwitch: SwitchCompat
+    private lateinit var curve: ResponseCurveView
+    private val chipShapes = ArrayList<GradientDrawable>()
+    private var pushQueued = false
     private lateinit var bassMiddleSwitch: SwitchCompat
     private lateinit var reverseSwitch: SwitchCompat
     private lateinit var headRing: HeadRingView
@@ -75,7 +79,7 @@ class SoundTabView(context: Context) : ScrollView(context) {
     init {
         isVerticalScrollBarEnabled = false
         clipToPadding = false
-        setPadding(0, 0, 0, dp(140))
+        setPadding(0, 0, 0, dp(150))
         body.orientation = LinearLayout.VERTICAL
         sections.orientation = LinearLayout.VERTICAL
         body.addView(headerRow())
@@ -84,6 +88,8 @@ class SoundTabView(context: Context) : ScrollView(context) {
         addView(body, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
         sections.addView(presetStrip())
+        sections.addView(sectionTitle("Crystal clarity"))
+        sections.addView(clarityCard())
         sections.addView(sectionTitle("Equalizer"))
         sections.addView(equalizerCard())
         sections.addView(hint("Drag a band up or down. Double-tap it to set it back to 0."))
@@ -96,33 +102,54 @@ class SoundTabView(context: Context) : ScrollView(context) {
         refresh()
     }
 
+    /** Cards rise in one after another each time the tab is opened. */
+    fun playEntrance() {
+        for (i in 0 until minOf(sections.childCount, 6)) {
+            Motion.enter(sections.getChildAt(i), dyDp = 32f, delay = i * 45L)
+        }
+    }
+
+    private fun clarityCard(): View {
+        val card = card()
+        card.addView(TextView(context).apply {
+            text = "Clears low-mid mud and opens up vocals and treble."
+            setTextColor(textSecondary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+        })
+        addRow(card, "clarity", "Amount", 0f, 100f,
+            show = { "%d%%".format(it.roundToInt()) },
+            write = {
+                SoundState.setClarity(it)
+                if (!SoundState.enabled) {
+                    SoundState.setEnabled(true)
+                    post { refresh() }
+                }
+            },
+            read = { SoundState.clarity })
+        return card
+    }
+
     // ---------------------------------------------------------------- header
 
     private fun headerRow(): LinearLayout {
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(12), dp(14), dp(2))
+            setPadding(dp(18), dp(14), dp(10), dp(2))
         }
-        row.addView(textButton("Reset", textSecondary, 15f) {
+        row.addView(TextView(context).apply {
+            text = "Effects"
+            setTextColor(textPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            letterSpacing = -0.02f
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(textButton("Reset", textSecondary, 14f, bold = true) {
             SoundState.resetAll()
             refresh()
             notifyChanged()
-        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        row.addView(TextView(context).apply {
-            text = "Sound"
-            setTextColor(textPrimary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 21f)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            gravity = Gravity.CENTER
-            letterSpacing = -0.02f
-        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.5f))
-        // The three header cells are weighted, and a TextView left-aligns inside its cell by
-        // default: that is why 'Done' sat inboard of the edge instead of in the corner.
-        row.addView(textButton("Done", accent, 15f, bold = true) { onDone?.invoke() }.apply {
-            gravity = Gravity.END or Gravity.CENTER_VERTICAL
-            setPadding(dp(8), dp(8), 0, dp(8))
-        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        })
+        row.addView(textButton("Done", textPrimary, 14f, bold = true) { onDone?.invoke() })
         return row
     }
 
@@ -181,22 +208,26 @@ class SoundTabView(context: Context) : ScrollView(context) {
             setPadding(dp(14), dp(6), dp(14), dp(2))
         }
         SoundState.PRESETS.forEach { preset ->
+            val shape = GradientDrawable().apply { cornerRadius = dp(14).toFloat() }
             val chip = TextView(context).apply {
                 text = preset.label
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                setPadding(dp(17), dp(11), dp(17), dp(11))
-                maxLines = 1
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                gravity = Gravity.BOTTOM or Gravity.START
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                maxLines = 2
+                background = shape
                 isClickable = true
                 setOnClickListener {
+                    Motion.pop(it, from = 0.9f)
                     SoundState.applyPreset(preset.key)
                     refresh()
                     notifyChanged()
                 }
             }
+            chipShapes.add(shape)
             chipViews.add(chip)
-            strip.addView(chip, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { marginEnd = dp(8) })
+            strip.addView(chip, LinearLayout.LayoutParams(dp(108), dp(68)).apply { marginEnd = dp(8) })
         }
         return HorizontalScrollView(context).apply {
             isHorizontalScrollBarEnabled = false
@@ -209,6 +240,8 @@ class SoundTabView(context: Context) : ScrollView(context) {
 
     private fun equalizerCard(): View {
         val card = card()
+        curve = ResponseCurveView(context)
+        card.addView(curve, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(110)))
         val bandRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(dp(2), dp(8), dp(2), dp(4))
@@ -512,7 +545,7 @@ class SoundTabView(context: Context) : ScrollView(context) {
         suppress = true
         val on = SoundState.enabled
         masterSwitch.isChecked = on
-        sections.alpha = if (on) 1f else 0.6f
+        sections.animate().alpha(if (on) 1f else 0.55f).setDuration(Motion.ms(220L)).start()
         val gains = SoundState.bandGains()
         bandViews.forEachIndexed { index, view ->
             view.valueDb = gains[index]
@@ -554,16 +587,19 @@ class SoundTabView(context: Context) : ScrollView(context) {
         chipViews.forEachIndexed { index, chip ->
             val selected = SoundState.enabled && SoundState.PRESETS[index].key == current
             chip.setTextColor(if (selected) pillText else textPrimary)
-            chip.background = GradientDrawable().apply {
-                cornerRadius = dp(22).toFloat()
-                setColor(if (selected) accent else surface)
-            }
+            chipShapes[index].setColor(if (selected) textPrimary else surface)
         }
+        curve.update(SoundState.enabled)
     }
 
+    /** Sliders fire many times per frame; the player only needs to hear about it once. */
     private fun notifyChanged() {
-        SoundState.init(context)
-        onSoundChanged?.invoke()
+        if (pushQueued) return
+        pushQueued = true
+        postOnAnimation {
+            pushQueued = false
+            onSoundChanged?.invoke()
+        }
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()

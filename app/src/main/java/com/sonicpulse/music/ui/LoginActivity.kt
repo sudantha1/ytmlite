@@ -73,6 +73,7 @@ class LoginActivity : AppCompatActivity() {
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
         )
+        com.sonicpulse.music.ui.motion.Motion.applyMode(this)
         super.onCreate(savedInstanceState)
         AccountPrefs.init(this)
 

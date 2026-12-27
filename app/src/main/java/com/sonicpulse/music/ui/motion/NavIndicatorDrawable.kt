@@ -47,7 +47,7 @@ class NavIndicatorDrawable(private val density: Float) : Drawable() {
     }
 
     override fun draw(canvas: Canvas) {
-        val radius = 18f * density
+        val radius = current.height() / 2f
         canvas.drawRoundRect(current, radius, radius, paint)
     }
 

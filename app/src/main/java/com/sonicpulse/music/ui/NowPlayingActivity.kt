@@ -171,6 +171,7 @@ class NowPlayingActivity : AppCompatActivity() {
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
         )
+        com.sonicpulse.music.ui.motion.Motion.applyMode(this)
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_now_playing)
         libraryDb = LibraryDatabase.get(this)
@@ -286,6 +287,11 @@ class NowPlayingActivity : AppCompatActivity() {
 
     override fun finish() {
         super.finish()
+        if (!Motion.enabled) {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, R.anim.stay_still, R.anim.slide_out_down)
         } else {
@@ -456,14 +462,14 @@ class NowPlayingActivity : AppCompatActivity() {
         lastPlayingShape = isPlaying
         val ripple = btnPlayPause.background.mutate() as? android.graphics.drawable.RippleDrawable
         val shape = ripple?.getDrawable(0) as? GradientDrawable ?: return
-        val to = dp(if (isPlaying) 18 else 31).toFloat()
+        val to = dp(if (isPlaying) 26 else 37).toFloat()
         cornerAnimator?.cancel()
         if (first) {
             shape.cornerRadius = to
             return
         }
         cornerAnimator = ValueAnimator.ofFloat(shape.cornerRadius, to).apply {
-            duration = 340L
+            duration = Motion.ms(340L)
             interpolator = Motion.emphasized
             addUpdateListener { shape.cornerRadius = it.animatedValue as Float }
             start()
@@ -487,7 +493,7 @@ class NowPlayingActivity : AppCompatActivity() {
             // rather than as off, and shuffle/repeat/sleep are never disabled.
             container.setBackgroundResource(R.drawable.bg_player_tile)
             container.backgroundTintList = null
-            ImageViewCompat.setImageTintList(icon, ColorStateList.valueOf(ambientAccent))
+            ImageViewCompat.setImageTintList(icon, ColorStateList.valueOf(0xCCFFFFFF.toInt()))
         }
     }
 
@@ -496,7 +502,6 @@ class NowPlayingActivity : AppCompatActivity() {
         val accent = ColorStateList.valueOf(ambientAccent)
         (seekBar as? WaveSeekBar)?.waveColor = ambientAccent
         pbBuffering.indeterminateTintList = accent
-        btnPlayPause.backgroundTintList = accent
         tvSleepBadge.setTextColor(accent)
         updateShuffleUi(mediaController?.shuffleModeEnabled == true)
         mediaController?.let { updateRepeatUi(it.repeatMode) }
@@ -563,7 +568,7 @@ class NowPlayingActivity : AppCompatActivity() {
         ivArtwork.load(primaryUrl) {
             size(540, 540)
             allowHardware(false) // Required for Palette extraction
-            crossfade(220)
+            crossfade(Motion.ms(220L).toInt())
             transformations(RoundedCornersTransformation(dp(ARTWORK_CORNER_DP).toFloat()))
             placeholder(R.drawable.bg_rounded)
             error(R.drawable.bg_rounded)
@@ -606,7 +611,7 @@ class NowPlayingActivity : AppCompatActivity() {
         rootContainer.background = gradient
         ambientAnimator?.cancel()
         ambientAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 700L
+            duration = Motion.ms(700L)
             addUpdateListener { animation ->
                 val t = animation.animatedValue as Float
                 val colors = IntArray(3) { ColorUtils.blendARGB(from[it], target[it], t) }
@@ -1453,14 +1458,14 @@ class NowPlayingActivity : AppCompatActivity() {
             isClickable = true
             setOnClickListener {
                 val open = advancedBody.visibility != View.VISIBLE
-                chevron.animate().rotation(if (open) 180f else 0f).setDuration(180).start()
+                chevron.animate().rotation(if (open) 180f else 0f).setDuration(Motion.ms(180L)).start()
                 if (open) {
                     advancedBody.visibility = View.VISIBLE
                     advancedBody.alpha = 0f
-                    advancedBody.animate().alpha(1f).setStartDelay(60).setDuration(160).start()
+                    advancedBody.animate().alpha(1f).setStartDelay(60).setDuration(Motion.ms(160L)).start()
                 } else {
                     // Collapse only after the fade, otherwise the cards snap shut mid-animation.
-                    advancedBody.animate().alpha(0f).setDuration(140)
+                    advancedBody.animate().alpha(0f).setDuration(Motion.ms(140L))
                         .withEndAction { advancedBody.visibility = View.GONE }.start()
                 }
             }

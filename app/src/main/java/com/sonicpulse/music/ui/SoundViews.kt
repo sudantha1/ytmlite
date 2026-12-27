@@ -36,7 +36,7 @@ class BandSliderView @JvmOverloads constructor(
     var rangeMin: Float = -15f
     var rangeMax: Float = 15f
     var caption: String = ""
-    var accent: Int = 0xFFFF5B54.toInt()
+    var accent: Int = 0xFFFFFFFF.toInt()
     var dimmed: Boolean = false
         set(value) {
             if (field != value) {
@@ -188,7 +188,7 @@ class BandSliderView @JvmOverloads constructor(
 
     companion object {
         private const val TRACK = 0x33FFFFFF
-        private const val TRACK_ACCENT = 0x55E4524C
+        private const val TRACK_ACCENT = 0x55FFFFFF
         private val TEXT_BRIGHT = 0xFFFFFFFF.toInt()
         private val TEXT_MUTED = 0xFF8C8C8C.toInt()
         private const val DOUBLE_TAP_MS = 280L
@@ -289,7 +289,7 @@ class HeadRingView @JvmOverloads constructor(
             canvas.drawCircle(cx + ox, cy + oy, size * 0.075f, glowPaint)
             dotPaint.color = accent
             canvas.drawCircle(cx + ox, cy + oy, size * 0.042f, dotPaint)
-            postInvalidateOnAnimation()
+            if (com.sonicpulse.music.ui.motion.Motion.enabled) postInvalidateOnAnimation()
         } else {
             lastFrameMs = 0L
         }

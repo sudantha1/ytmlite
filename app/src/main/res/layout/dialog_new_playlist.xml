@@ -62,7 +62,7 @@
 
         <ImageView
             android:id="@+id/btnPlaylistClose"
-            android:stateListAnimator="@animator/press_scale"
+            android:stateListAnimator="?attr/pressAnimator"
             android:layout_width="34dp"
             android:layout_height="34dp"
             android:background="@drawable/bg_glass_circle"
@@ -162,7 +162,7 @@
 
         <TextView
             android:id="@+id/btnPlaylistCancel"
-            android:stateListAnimator="@animator/press_scale"
+            android:stateListAnimator="?attr/pressAnimator"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:background="@drawable/bg_btn_ghost"
@@ -179,7 +179,7 @@
 
         <TextView
             android:id="@+id/btnPlaylistCreate"
-            android:stateListAnimator="@animator/press_scale"
+            android:stateListAnimator="?attr/pressAnimator"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginStart="10dp"

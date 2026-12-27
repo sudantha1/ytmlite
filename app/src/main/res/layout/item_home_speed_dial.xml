@@ -21,12 +21,12 @@
             android:layout_weight="1"
             android:text="Speed dial"
             android:textColor="@color/text_primary"
-            android:textSize="21sp"
+            android:textSize="23sp"
             android:textStyle="bold" />
 
         <LinearLayout
             android:id="@+id/btnSpeedDialSurprise"
-            android:stateListAnimator="@animator/press_scale"
+            android:stateListAnimator="?attr/pressAnimator"
             android:layout_width="wrap_content"
             android:layout_height="32dp"
             android:background="@drawable/bg_dark_pill"

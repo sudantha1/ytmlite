@@ -161,6 +161,11 @@ object AccountPrefs {
         get() = prefs?.getBoolean(KEY_RESUME_PLAYBACK, true) ?: true
         set(value) { prefs?.edit()?.putBoolean(KEY_RESUME_PLAYBACK, value)?.apply() }
 
+    /** Settings → Appearance → Minimal: no animations or transitions anywhere. */
+    var minimalMotion: Boolean
+        get() = prefs?.getBoolean("minimal_motion", false) ?: false
+        set(value) { prefs?.edit()?.putBoolean("minimal_motion", value)?.apply() }
+
     fun isLoggedIn(): Boolean = hasSupportedYouTubeAuthCookie(cookie)
 
     fun saveSession(

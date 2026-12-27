@@ -2,6 +2,7 @@ package com.sonicpulse.music
 
 import android.Manifest
 import android.animation.AnimatorSet
+import android.graphics.drawable.Drawable
 import android.animation.ValueAnimator
 import android.graphics.RectF
 import android.graphics.drawable.LayerDrawable
@@ -156,6 +157,8 @@ class MainActivity : AppCompatActivity() {
     private var soundTab: SoundTabView? = null
 
     // Motion
+    private var createdMinimal = false
+    private lateinit var homeGlow: GradientDrawable
     private lateinit var navIndicator: NavIndicatorDrawable
     private lateinit var miniGlow: MiniGlowDrawable
     private var miniProgressJob: Job? = null
@@ -334,6 +337,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // Material 3 Expressive Launch Splash Animation
+        AccountPrefs.init(this)
         val splashScreen = installSplashScreen()
         splashScreen.setOnExitAnimationListener { splashViewProvider ->
             val icon = splashViewProvider.iconView
@@ -343,7 +347,7 @@ class MainActivity : AppCompatActivity() {
             val fadeOut = ObjectAnimator.ofFloat(root, View.ALPHA, 1f, 0f)
             AnimatorSet().apply {
                 interpolator = DecelerateInterpolator()
-                duration = 260L
+                duration = Motion.ms(260L)
                 playTogether(scaleX, scaleY, fadeOut)
                 doOnEnd { splashViewProvider.remove() }
                 start()
@@ -354,6 +358,7 @@ class MainActivity : AppCompatActivity() {
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
         )
+        com.sonicpulse.music.ui.motion.Motion.applyMode(this)
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
@@ -373,9 +378,13 @@ class MainActivity : AppCompatActivity() {
 
         requestNotificationPermissionIfNeeded()
         setupAdapters()
+        createdMinimal = AccountPrefs.minimalMotion
+        if (createdMinimal) {
+            listOf(rvSearchFilters, rvSearchResults, rvRecentSearches, rvLibrary, rvLibraryFilters, rvHomeChips)
+                .forEach { it.itemAnimator = null }
+        }
         setupBottomNavActions()
         installMotion()
-        installDockCollapse()
         updateGreeting()
         setupListeners()
         setupPredictiveBack()
@@ -400,6 +409,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        // Appearance was changed in Settings: rebuild once so the new mode applies everywhere.
+        if (createdMinimal != AccountPrefs.minimalMotion) {
+            window.decorView.post { recreate() }
+        }
         val sessionToken = SessionToken(this, ComponentName(this, PlaybackService::class.java))
         controllerFuture = MediaController.Builder(this, sessionToken).buildAsync()
         controllerFuture?.addListener({
@@ -507,7 +520,7 @@ class MainActivity : AppCompatActivity() {
     private fun applyEdgeToEdgeInsets() {
         // The pill needs only a hair of clearance above the system nav bar; a bigger gap made the
         // dock float too far off the bottom of the screen.
-        val gap = (2 * resources.displayMetrics.density).toInt()
+        val gap = 0
         ViewCompat.setOnApplyWindowInsetsListener(mainRoot) { view, insets ->
             val sys = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             // Content runs under both system bars; only the dock keeps the safe-area margin so the
@@ -745,7 +758,7 @@ class MainActivity : AppCompatActivity() {
             AccountPrefs.librarySortDesc = librarySortDesc
             btnLibrarySortDir.animate()
                 .rotation(if (librarySortDesc) 180f else 0f)
-                .setDuration(180)
+                .setDuration(Motion.ms(180L))
                 .start()
             renderLibraryItems()
         }
@@ -813,6 +826,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun openNowPlaying() {
         startActivity(Intent(this, NowPlayingActivity::class.java))
+        if (!Motion.enabled) {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, R.anim.slide_in_up, R.anim.stay_still)
         } else {
@@ -853,7 +871,10 @@ class MainActivity : AppCompatActivity() {
                 updateGreeting()
                 if (!homeLoadedFromNetwork) loadHomeFeed(force = false)
             }
-            MainTab.EFFECTS -> ensureSoundTab().refresh()
+            MainTab.EFFECTS -> ensureSoundTab().let {
+                it.refresh()
+                it.playEntrance()
+            }
             MainTab.SEARCH -> {
                 if (etSearch.text.isNullOrBlank()) {
                     showRecentSearchesState()
@@ -1898,6 +1919,7 @@ class MainActivity : AppCompatActivity() {
         val sheet = LayoutInflater.from(this).inflate(R.layout.dialog_account, null, false)
         val dialog = AlertDialog.Builder(this).setView(sheet).create()
         dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        if (!com.sonicpulse.music.ui.motion.Motion.enabled) dialog.window?.setWindowAnimations(0)
 
         val loggedIn = AccountPrefs.isLoggedIn()
         val identityBlock = sheet.findViewById<LinearLayout>(R.id.accountIdentityBlock)
@@ -2073,7 +2095,7 @@ class MainActivity : AppCompatActivity() {
             miniPlayer.alpha = 0f
             miniPlayer.translationY = 140f
             miniPlayer.visibility = View.VISIBLE
-            miniPlayer.animate().alpha(1f).translationY(0f).setDuration(420)
+            miniPlayer.animate().alpha(1f).translationY(0f).setDuration(Motion.ms(420L))
                 .setInterpolator(Motion.emphasized).start()
         }
         progressBar.visibility = View.VISIBLE
@@ -2195,7 +2217,7 @@ class MainActivity : AppCompatActivity() {
         if (dockCollapsed == collapsed) return
         dockCollapsed = collapsed
 
-        val duration = 320L
+        val duration = Motion.ms(320L)
         val slide = 72f * resources.displayMetrics.density
         if (collapsed) {
             miniDock.alpha = 0f
@@ -2220,36 +2242,6 @@ class MainActivity : AppCompatActivity() {
             miniDock.animate().alpha(0f).translationY(slide).setDuration(duration)
                 .withEndAction { if (!dockCollapsed) miniDock.visibility = View.INVISIBLE }.start()
         }
-    }
-
-    private val dockScrollListener = object : RecyclerView.OnScrollListener() {
-        private var accumulated = 0
-
-        override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
-            if (dy == 0) return
-            val playerVisible = miniPlayer.visibility == View.VISIBLE ||
-                miniDock.visibility == View.VISIBLE
-            if (!playerVisible) return
-            if ((dy > 0) != (accumulated > 0)) accumulated = 0
-            accumulated += dy
-            val threshold = (26 * resources.displayMetrics.density).toInt()
-            if (accumulated >= threshold) {
-                setDockCollapsed(true)
-                accumulated = 0
-            } else if (accumulated <= -threshold) {
-                setDockCollapsed(false)
-                accumulated = 0
-            }
-        }
-
-        override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
-            if (newState == RecyclerView.SCROLL_STATE_IDLE) accumulated = 0
-        }
-    }
-
-    private fun installDockCollapse() {
-        listOf(rvHomeFeed, rvSearchResults, rvRecentSearches, rvLibrary)
-            .forEach { it.addOnScrollListener(dockScrollListener) }
     }
 
     // ================= EFFECTS TAB =================
@@ -2401,6 +2393,11 @@ class MainActivity : AppCompatActivity() {
 
         miniGlow = MiniGlowDrawable(density)
         miniPlayer.foreground = miniGlow
+        homeGlow = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, glowColors(0xFF7A2E3A.toInt()))
+        homeContainer.background = LayerDrawable(arrayOf<Drawable>(homeGlow)).apply {
+            setLayerHeight(0, dp(320))
+            setLayerGravity(0, Gravity.TOP or Gravity.FILL_HORIZONTAL)
+        }
         installMiniGestures()
     }
 
@@ -2414,6 +2411,11 @@ class MainActivity : AppCompatActivity() {
         target.inset(-dp(9).toFloat(), -dp(1).toFloat())
         navIndicator.moveTo(target, animate)
     }
+
+    private fun glowColors(colour: Int) = intArrayOf(
+        ColorUtils.setAlphaComponent(colour, 0x55),
+        ColorUtils.setAlphaComponent(colour, 0x00)
+    )
 
     /** Swipe the mini player up to open it, sideways to skip. */
     private fun installMiniGestures() {
@@ -2450,7 +2452,7 @@ class MainActivity : AppCompatActivity() {
                     val consumed = dragging
                     if (consumed) {
                         view.isPressed = false
-                        view.animate().translationX(0f).translationY(0f).setDuration(320)
+                        view.animate().translationX(0f).translationY(0f).setDuration(Motion.ms(320L))
                             .setInterpolator(Motion.emphasized).start()
                         if (event.actionMasked == MotionEvent.ACTION_UP) {
                             val c = mediaController
@@ -2498,11 +2500,12 @@ class MainActivity : AppCompatActivity() {
             if (url != lastAccentUrl) return@launch
             accentAnimator?.cancel()
             accentAnimator = ValueAnimator.ofArgb(miniGlow.accent, seed).apply {
-                duration = 600L
+                duration = Motion.ms(600L)
                 addUpdateListener {
                     val colour = it.animatedValue as Int
                     miniGlow.accent = colour
-                    navIndicator.color = ColorUtils.setAlphaComponent(colour, 0x42)
+                    navIndicator.color = ColorUtils.setAlphaComponent(colour, 0x38)
+                    homeGlow.colors = glowColors(colour)
                 }
                 start()
             }

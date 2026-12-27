@@ -94,6 +94,7 @@ class DownloadsActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
+        com.sonicpulse.music.ui.motion.Motion.applyMode(this)
         super.onCreate(savedInstanceState)
         SongDownloadManager.init(applicationContext)
         setContentView(R.layout.activity_downloads)

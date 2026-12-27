@@ -106,7 +106,8 @@ object RowMenu {
         }
         // Right-aligned on the anchor rather than left-aligned, so the card grows into the list instead of
         // off the edge of the screen.
+        if (!com.sonicpulse.music.ui.motion.Motion.enabled) popup.animationStyle = 0
         popup.showAsDropDown(anchor, -(dp(WIDTH_DP) - anchor.width), -dp(12))
-        card.startAnimation(android.view.animation.AlphaAnimation(0f, 1f).apply { duration = 130 })
+        card.startAnimation(android.view.animation.AlphaAnimation(0f, 1f).apply { duration = com.sonicpulse.music.ui.motion.Motion.ms(130L) })
     }
 }

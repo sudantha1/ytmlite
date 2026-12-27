@@ -28,7 +28,7 @@
 
     <ImageButton
         android:id="@+id/btnInsertQuery"
-        android:stateListAnimator="@animator/press_scale"
+        android:stateListAnimator="?attr/pressAnimator"
         android:layout_width="40dp"
         android:layout_height="40dp"
         android:background="?attr/selectableItemBackgroundBorderless"

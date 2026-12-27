@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout
-    android:stateListAnimator="@animator/press_scale" xmlns:android="http://schemas.android.com/apk/res/android"
+    android:stateListAnimator="?attr/pressAnimator" xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:background="?attr/selectableItemBackground"
@@ -12,8 +12,8 @@
 
     <ImageView
         android:id="@+id/ivQuickThumb"
-        android:layout_width="48dp"
-        android:layout_height="48dp"
+        android:layout_width="52dp"
+        android:layout_height="52dp"
         android:background="@drawable/bg_speed_dial_tile"
         android:clipToOutline="true"
         android:scaleType="centerCrop" />

@@ -44,7 +44,7 @@
 
         <ImageButton
             android:id="@+id/btnAccountClose"
-            android:stateListAnimator="@animator/press_scale"
+            android:stateListAnimator="?attr/pressAnimator"
             android:layout_width="36dp"
             android:layout_height="36dp"
             android:background="@drawable/bg_glass_circle"
@@ -239,7 +239,7 @@
 
         <LinearLayout
             android:id="@+id/btnAccountCacheRow"
-            android:stateListAnimator="@animator/press_scale"
+            android:stateListAnimator="?attr/pressAnimator"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="7dp"
@@ -289,7 +289,7 @@
 
         <LinearLayout
             android:id="@+id/btnAccountQualityRow"
-            android:stateListAnimator="@animator/press_scale"
+            android:stateListAnimator="?attr/pressAnimator"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="7dp"
@@ -384,7 +384,7 @@
 
         <TextView
             android:id="@+id/btnAccountSignOut"
-            android:stateListAnimator="@animator/press_scale"
+            android:stateListAnimator="?attr/pressAnimator"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:background="@drawable/bg_btn_outline"
@@ -403,7 +403,7 @@
 
         <TextView
             android:id="@+id/btnAccountDismiss"
-            android:stateListAnimator="@animator/press_scale"
+            android:stateListAnimator="?attr/pressAnimator"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginStart="8dp"
@@ -423,7 +423,7 @@
 
         <TextView
             android:id="@+id/btnAccountSync"
-            android:stateListAnimator="@animator/press_scale"
+            android:stateListAnimator="?attr/pressAnimator"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_marginStart="8dp"
@@ -451,7 +451,7 @@
 
         <TextView
             android:id="@+id/btnAccountGuestDismiss"
-            android:stateListAnimator="@animator/press_scale"
+            android:stateListAnimator="?attr/pressAnimator"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:background="@drawable/bg_btn_ghost"
@@ -470,7 +470,7 @@
 
         <TextView
             android:id="@+id/btnAccountSignIn"
-            android:stateListAnimator="@animator/press_scale"
+            android:stateListAnimator="?attr/pressAnimator"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_marginStart="10dp"

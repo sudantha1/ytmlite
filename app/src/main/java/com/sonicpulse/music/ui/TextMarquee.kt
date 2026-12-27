@@ -25,6 +25,11 @@ private val armedFor = java.util.WeakHashMap<TextView, String>()
  * short title stays perfectly still instead of drifting under a thumb.
  */
 fun TextView.startMarqueeOnOverflow() {
+    if (!com.sonicpulse.music.ui.motion.Motion.enabled) {
+        isSelected = false
+        ellipsize = TextUtils.TruncateAt.END
+        return
+    }
     val shown = text?.toString().orEmpty()
     // Re-arming a marquee that is already scrolling this exact string restarts it from the beginning.
     // These labels are refreshed from player events and on every tab switch, so without this guard the

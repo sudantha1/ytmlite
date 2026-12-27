@@ -40,11 +40,13 @@ object SoundState {
         val vinyl: Float = 1f,
         val tempo: Float = 1f,
         val semitones: Float = 0f,
-        val d8: Boolean = false
+        val d8: Boolean = false,
+        val clarity: Float = 0f
     )
 
     val PRESETS = listOf(
         Preset("flat", "Flat", FloatArray(BAND_COUNT)),
+        Preset("crystal", "Crystal clear", FloatArray(BAND_COUNT), width = 15f, clarity = 65f),
         Preset(
             "bass", "Bass boost",
             floatArrayOf(6f, 5f, 4f, 2f, 0f, 0f, 0f, 0f, 0f, 0f),
@@ -115,6 +117,11 @@ object SoundState {
     var reverb = 0f
         private set
 
+    /** 0 … 100: less low-mid mud, more presence and air. */
+    @Volatile
+    var clarity = 0f
+        private set
+
     @Volatile
     var drive = 0f
         private set
@@ -178,7 +185,7 @@ object SoundState {
     /** True when there is real DSP to do — otherwise the processor just copies buffers. */
     fun anyEffect(): Boolean {
         if (!enabled) return false
-        if (bassBoost > 0f || reverb > 0f || drive > 0f || width > 0f || d8On) return true
+        if (bassBoost > 0f || reverb > 0f || drive > 0f || width > 0f || clarity > 0f || d8On) return true
         synchronized(guard) {
             for (b in bands) if (b != 0f) return true
         }
@@ -210,6 +217,7 @@ object SoundState {
         tempo = preset.tempo
         semitones = preset.semitones
         d8On = preset.d8
+        clarity = preset.clarity
         setEnabled(true)
     }
 
@@ -232,6 +240,10 @@ object SoundState {
 
     fun setReverb(value: Float) {
         reverb = value.coerceIn(0f, 100f); presetKey = "custom"; touch()
+    }
+
+    fun setClarity(value: Float) {
+        clarity = value.coerceIn(0f, 100f); presetKey = "custom"; touch()
     }
 
     fun setDrive(value: Float) {
@@ -321,7 +333,7 @@ object SoundState {
     /** Default when nothing is active, so the caller can tell "neutral" from "applied". */
     fun isNeutral(): Boolean =
         !enabled || (
-            bassBoost == 0f && reverb == 0f && drive == 0f && width == 0f && !d8On &&
+            bassBoost == 0f && reverb == 0f && drive == 0f && width == 0f && clarity == 0f && !d8On &&
                 vinyl == 1f && tempo == 1f && semitones == 0f &&
                 bandGains().all { it == 0f }
             )
@@ -352,6 +364,7 @@ object SoundState {
         tempo = p.getFloat("tempo", 1f)
         semitones = p.getFloat("semitones", 0f)
         d8On = p.getBoolean("d8", false)
+        clarity = p.getFloat("clarity", 0f)
         d8EarToEar = p.getBoolean("d8_ear", false)
         d8Amount = p.getFloat("d8_amount", 100f)
         d8TurnSeconds = p.getFloat("d8_turn", 8f).coerceIn(TURN_MIN_SECONDS, TURN_MAX_SECONDS)
@@ -377,6 +390,7 @@ object SoundState {
             .putFloat("tempo", tempo)
             .putFloat("semitones", semitones)
             .putBoolean("d8", d8On)
+            .putFloat("clarity", clarity)
             .putBoolean("d8_ear", d8EarToEar)
             .putFloat("d8_amount", d8Amount)
             .putFloat("d8_turn", d8TurnSeconds)

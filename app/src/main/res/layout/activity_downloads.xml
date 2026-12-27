@@ -18,7 +18,7 @@
 
         <ImageButton
             android:id="@+id/btnDownloadsBack"
-            android:stateListAnimator="@animator/press_scale"
+            android:stateListAnimator="?attr/pressAnimator"
             android:layout_width="44dp"
             android:layout_height="44dp"
             android:background="?attr/selectableItemBackgroundBorderless"
@@ -40,7 +40,7 @@
 
         <ImageButton
             android:id="@+id/btnDownloadsMore"
-            android:stateListAnimator="@animator/press_scale"
+            android:stateListAnimator="?attr/pressAnimator"
             android:layout_width="44dp"
             android:layout_height="44dp"
             android:background="?attr/selectableItemBackgroundBorderless"
@@ -88,7 +88,7 @@
 
         <ImageButton
             android:id="@+id/btnDownloadsSearchClose"
-            android:stateListAnimator="@animator/press_scale"
+            android:stateListAnimator="?attr/pressAnimator"
             android:layout_width="32dp"
             android:layout_height="32dp"
             android:background="?attr/selectableItemBackgroundBorderless"
@@ -184,7 +184,7 @@
 
                 <LinearLayout
                     android:id="@+id/btnDownloadsShuffle"
-                    android:stateListAnimator="@animator/press_scale"
+                    android:stateListAnimator="?attr/pressAnimator"
                     android:layout_width="0dp"
                     android:layout_height="46dp"
                     android:layout_marginEnd="6dp"
@@ -214,7 +214,7 @@
 
                 <LinearLayout
                     android:id="@+id/btnDownloadsPlayAll"
-                    android:stateListAnimator="@animator/press_scale"
+                    android:stateListAnimator="?attr/pressAnimator"
                     android:layout_width="0dp"
                     android:layout_height="46dp"
                     android:layout_marginStart="6dp"
@@ -273,7 +273,7 @@
 
                     <TextView
                         android:id="@+id/btnActivePauseResumeAll"
-                        android:stateListAnimator="@animator/press_scale"
+                        android:stateListAnimator="?attr/pressAnimator"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:background="@drawable/bg_dark_pill"
@@ -306,7 +306,7 @@
 
                 <LinearLayout
                     android:id="@+id/btnDownloadsSort"
-                    android:stateListAnimator="@animator/press_scale"
+                    android:stateListAnimator="?attr/pressAnimator"
                     android:layout_width="wrap_content"
                     android:layout_height="36dp"
                     android:background="@drawable/bg_dark_pill"
@@ -341,7 +341,7 @@
 
                 <ImageButton
                     android:id="@+id/btnDownloadsSearchToggle"
-                    android:stateListAnimator="@animator/press_scale"
+                    android:stateListAnimator="?attr/pressAnimator"
                     android:layout_width="38dp"
                     android:layout_height="38dp"
                     android:background="@drawable/bg_dark_pill"

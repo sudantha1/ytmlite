@@ -3,7 +3,7 @@
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:orientation="vertical"
-        android:paddingTop="18dp"
+        android:paddingTop="24dp"
         android:paddingBottom="10dp">
 
     <LinearLayout
@@ -22,17 +22,18 @@
             android:ellipsize="end"
             android:maxLines="1"
             android:textColor="@color/text_primary"
-            android:textSize="21sp"
+            android:textSize="23sp"
+            android:letterSpacing="-0.02"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/btnPlaySection"
-            android:stateListAnimator="@animator/press_scale"
+            android:stateListAnimator="?attr/pressAnimator"
             android:layout_width="wrap_content"
             android:layout_height="32dp"
             android:background="@drawable/bg_dark_pill"
             android:gravity="center"
-            android:paddingHorizontal="12dp"
+            android:paddingHorizontal="14dp"
             android:text="Play all"
             android:textColor="@color/text_primary"
             android:textSize="12sp"
@@ -44,6 +45,6 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:clipToPadding="false"
-        android:paddingHorizontal="12dp" />
+        android:paddingHorizontal="10dp" />
 
 </LinearLayout>

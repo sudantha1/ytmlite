@@ -554,7 +554,7 @@ class HomeFeedAdapter(
             val container = holder.container
             container.removeAllViews()
             val inflater = LayoutInflater.from(container.context)
-            val cornerPx = 12f * container.resources.displayMetrics.density
+            val cornerPx = 6f * container.resources.displayMetrics.density
 
             val rowCount = ((pageSongs.size + 2) / 3).coerceAtLeast(1)
             for (rowIdx in 0 until rowCount) {
@@ -666,7 +666,7 @@ class HomeFeedAdapter(
             val container = holder.container
             container.removeAllViews()
             val inflater = LayoutInflater.from(container.context)
-            val cornerPx = 10f * container.resources.displayMetrics.density
+            val cornerPx = 4f * container.resources.displayMetrics.density
             entries.forEach { (globalIdx, song) ->
                 val row = inflater.inflate(R.layout.item_quick_pick_row, container, false)
                 val ivThumb: ImageView = row.findViewById(R.id.ivQuickThumb)
@@ -753,7 +753,7 @@ class HomeFeedAdapter(
 
         override fun onBindViewHolder(holder: CardVH, position: Int) {
             val item = getItem(position)
-            val cornerPx = 12f * holder.itemView.resources.displayMetrics.density
+            val cornerPx = 6f * holder.itemView.resources.displayMetrics.density
             holder.itemView.setOnClickListener {
                 when (item) {
                     is CarouselItem.Song -> onSongClick(listOf(item.song), 0)
@@ -765,7 +765,7 @@ class HomeFeedAdapter(
                     holder.tvTitle.text = item.song.title
                     holder.tvSubtitle.text = item.song.artist
                     holder.ivThumb.load(item.song.thumbnailUrl) {
-                        size(260, 260)
+                        size(400, 400)
                         crossfade(false)
                         transformations(RoundedCornersTransformation(cornerPx))
                         placeholder(R.drawable.bg_speed_dial_tile)
@@ -783,7 +783,7 @@ class HomeFeedAdapter(
                         }
                     }
                     holder.ivThumb.load(card.thumbnailUrl) {
-                        size(260, 260)
+                        size(400, 400)
                         crossfade(false)
                         if (card.isArtist) {
                             transformations(CircleCropTransformation())

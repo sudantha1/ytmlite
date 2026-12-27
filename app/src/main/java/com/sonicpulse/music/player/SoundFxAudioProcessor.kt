@@ -50,7 +50,14 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
 
     private companion object {
         const val CHANNELS = 2
-        const val STAGES = SoundState.BAND_COUNT + 1   // ten peaking bands + one bass shelf
+        const val BASS_STAGE = SoundState.BAND_COUNT
+        const val MUD_STAGE = BASS_STAGE + 1
+        const val PRESENCE_STAGE = BASS_STAGE + 2
+        const val AIR_STAGE = BASS_STAGE + 3
+        const val STAGES = AIR_STAGE + 1   // ten bands, bass shelf, three clarity stages
+        /** Coefficients move toward their targets once per this many frames (~0.7 ms). */
+        const val GLIDE_FRAMES = 32
+        const val GLIDE_STEP = 0.08f
 
         /**
          * Proportional-Q graphic EQ: Q = 1 / (2·sinh(ln2/2 · BW)) gives a constant −6 dB bandwidth
@@ -103,6 +110,20 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
     private val nb2 = FloatArray(STAGES)
     private val na1 = FloatArray(STAGES)
     private val na2 = FloatArray(STAGES)
+
+    // Where the live coefficients are heading. Gliding between two stable biquads stays stable
+    // (the stability region is convex), and it removes the zipper clicks of a hard swap.
+    private val tb0 = FloatArray(STAGES)
+    private val tb1 = FloatArray(STAGES)
+    private val tb2 = FloatArray(STAGES)
+    private val ta1 = FloatArray(STAGES)
+    private val ta2 = FloatArray(STAGES)
+    private var gliding = false
+    private var snapNext = true
+    private var glideCount = 0
+    private var trimNow = 1f
+    private var trimCoef = 0.002f
+    private var clarityOn = false
 
     /** Per stage, per channel: x[n-1], x[n-2], y[n-1], y[n-2]. */
     private val mem = FloatArray(STAGES * CHANNELS * 4)
@@ -171,6 +192,7 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
     init {
         for (s in 0 until STAGES) {
             nb0[s] = 1f; nb1[s] = 0f; nb2[s] = 0f; na1[s] = 0f; na2[s] = 0f
+            tb0[s] = 1f
         }
     }
 
@@ -188,6 +210,8 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
         inputIsFloat = encoding == C.ENCODING_PCM_FLOAT
         inputChannels = inputAudioFormat.channelCount
         appliedRevision = -1L
+        snapNext = true
+        stageMask = 0
         phase = 0f
         env = 0f
         clearMemories()
@@ -219,6 +243,7 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
         itdWrite = 0
         releaseCoef = 1f - exp(-1f / (RELEASE_SECONDS * sr))
         attackCoef = 1f - exp(-1f / (ATTACK_SECONDS * sr))
+        trimCoef = 1f - exp(-1f / (0.012f * sr))
     }
 
     /** Unity-DC one-pole coefficient for `y += coef · (x − y)`. */
@@ -243,6 +268,7 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
         clearMemories()
         reverb.clear()
         appliedRevision = -1L
+        snapNext = true
     }
 
     override fun onReset() {
@@ -250,6 +276,7 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
         reverb.clear()
         sampleRate = 0
         appliedRevision = -1L
+        snapNext = true
     }
 
     private fun clearMemories() {
@@ -285,8 +312,8 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
         // limiter, so they are only legal while nothing is being added to the signal. Loudness
         // compensation can push outTrim above unity, and a shortcut that multiplies a mastered mix
         // by 1.2 and hands it to int16 is hard clipping — the buzz this chain is meant to prevent.
-        val plain = !bandsOn && !bassOn && driveAmt == 0f && widthAmt == 0f &&
-            reverbMix == 0f && !d8On && outTrim == 1f
+        val plain = !bandsOn && !bassOn && !clarityOn && !gliding && driveAmt == 0f &&
+            widthAmt == 0f && reverbMix == 0f && !d8On && outTrim == 1f && trimNow == 1f
         // A stereo source with nothing switched on is copied byte for byte: taking it through float
         // and back would add quantisation noise to a signal that has none.
         if (plain && inputChannels == CHANNELS) {
@@ -298,10 +325,8 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
         }
 
         val out = replaceOutputBuffer(frames * outBytesPerFrame)
-        val trim = outTrim
         val stereo = inputChannels >= 2
         val skip = (inputChannels - 2) * inBytesPerFrame
-        val mask = stageMask
 
         var f = 0
         while (f < frames) {
@@ -317,7 +342,7 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
             if (skip > 0) src.position(src.position() + skip)
 
             if (plain) {
-                writeFrame(out, l * trim, r * trim, inputIsFloat)
+                writeFrame(out, l, r, inputIsFloat)
                 f++
                 continue
             }
@@ -325,19 +350,20 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
             var left = l
             var right = r
 
-            if (bandsOn) {
+            if (gliding && ++glideCount >= GLIDE_FRAMES) {
+                glideCount = 0
+                glide()
+            }
+            val mask = stageMask
+            if (mask != 0) {
                 var s = 0
-                while (s < SoundState.BAND_COUNT) {
+                while (s < STAGES) {
                     if (mask and (1 shl s) != 0) {
                         left = filter(s, 0, left)
                         right = filter(s, 1, right)
                     }
                     s++
                 }
-            }
-            if (bassOn) {
-                left = filter(STAGES - 1, 0, left)
-                right = filter(STAGES - 1, 1, right)
             }
 
             if (driveAmt > 0f) {
@@ -445,7 +471,9 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
             // The static pre-gain is folded in *first* and only the result is tracked. Detecting the
             // untrimmed peak and then reducing again made the two stages compensate twice, which is
             // why a +6 dB band only came out at +1.4 dB: the EQ had no authority left.
-            val pre = trim
+            trimNow += (outTrim - trimNow) * trimCoef
+            if (abs(outTrim - trimNow) < 0.0005f) trimNow = outTrim
+            val pre = trimNow
             var l0 = left * pre
             var r0 = right * pre
             val absL = if (l0 < 0f) -l0 else l0
@@ -602,30 +630,32 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
             widthAmt = 0f
             reverbMix = 0f
             d8On = false
+            clarityOn = false
             outTrim = 1f
-            stageMask = 0
-            for (s in 0 until STAGES) {
-                nb0[s] = 1f; nb1[s] = 0f; nb2[s] = 0f; na1[s] = 0f; na2[s] = 0f
-            }
+            for (s in 0 until STAGES) bypassStage(s)
+            commitTargets()
             appliedRevision = SoundState.revision
             return
         }
 
         val gains = SoundState.bandGains()
         var maxBoost = 0f
-        var mask = 0
         for (i in 0 until SoundState.BAND_COUNT) {
             if (gains[i] != 0f) {
                 bandsOn = true
-                mask = mask or (1 shl i)
             }
             if (gains[i] > maxBoost) maxBoost = gains[i]
             setPeaking(i, SoundState.BAND_HZ[i], gains[i])
         }
-        stageMask = mask
         val bass = SoundState.bassBoost
         bassOn = bass > 0f
-        setLowShelf(STAGES - 1, SHELF_HZ, bass, SHELF_Q)
+        setLowShelf(BASS_STAGE, SHELF_HZ, bass, SHELF_Q)
+
+        val clarity = SoundState.clarity / 100f
+        clarityOn = clarity > 0f
+        setPeaking(MUD_STAGE, 300f, -2.5f * clarity)
+        setPeaking(PRESENCE_STAGE, 3200f, 2.2f * clarity)
+        setHighShelf(AIR_STAGE, 10_000f, 4f * clarity)
 
         driveAmt = SoundState.drive / 100f
         driveGain = 1f + driveAmt * 2.6f
@@ -682,11 +712,54 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
         // a mix peaking at -0.7 dBFS, that is +0.4 dB louder with zero samples at full scale, while a
         // mix with room to spare gets the whole +2.0 dB. Not applied to a chain that is doing
         // nothing, so 'effects on, every slider home' stays a byte-exact pass-through.
-        if (bandsOn || bassOn || driveAmt > 0f || widthAmt > 0f || reverbMix > 0f || d8On) {
+        if (bandsOn || bassOn || clarityOn || driveAmt > 0f || widthAmt > 0f || reverbMix > 0f || d8On) {
             outTrim *= MAKEUP_GAIN
         }
 
+        commitTargets()
         appliedRevision = SoundState.revision
+    }
+
+    /** Starts a glide to the freshly designed targets, or jumps there right after a flush. */
+    private fun commitTargets() {
+        for (s in 0 until STAGES) {
+            if (stageMask and (1 shl s) == 0) {
+                val changes = tb0[s] != 1f || tb1[s] != 0f || tb2[s] != 0f || ta1[s] != 0f || ta2[s] != 0f
+                // Waking a stage that sat idle: drop whatever history it kept from last time.
+                if (changes) mem.fill(0f, s * CHANNELS * 4, (s + 1) * CHANNELS * 4)
+            }
+        }
+        if (snapNext) {
+            snapNext = false
+            tb0.copyInto(nb0); tb1.copyInto(nb1); tb2.copyInto(nb2)
+            ta1.copyInto(na1); ta2.copyInto(na2)
+            trimNow = outTrim
+        }
+        gliding = true
+        glide()
+    }
+
+    private fun glide() {
+        var moving = false
+        var mask = 0
+        for (s in 0 until STAGES) {
+            nb0[s] = approach(nb0[s], tb0[s]); nb1[s] = approach(nb1[s], tb1[s])
+            nb2[s] = approach(nb2[s], tb2[s]); na1[s] = approach(na1[s], ta1[s])
+            na2[s] = approach(na2[s], ta2[s])
+            if (nb0[s] != tb0[s] || nb1[s] != tb1[s] || nb2[s] != tb2[s] ||
+                na1[s] != ta1[s] || na2[s] != ta2[s]
+            ) moving = true
+            if (nb0[s] != 1f || nb1[s] != 0f || nb2[s] != 0f || na1[s] != 0f || na2[s] != 0f) {
+                mask = mask or (1 shl s)
+            }
+        }
+        stageMask = mask
+        gliding = moving
+    }
+
+    private fun approach(value: Float, target: Float): Float {
+        val next = value + (target - value) * GLIDE_STEP
+        return if (abs(target - next) < 0.0001f) target else next
     }
 
     /**
@@ -697,7 +770,6 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
      */
     private fun bankPeakDb(): Float {
         bankMeanDb = 0f
-        if (stageMask == 0 && !bassOn) return 0f
         val nyquist = sampleRate * 0.49
         var worst = 0.0
         var sum = 0.0
@@ -713,13 +785,12 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
             var im = 0.0
             var i = 0
             while (i < STAGES) {
-                val active = if (i < SoundState.BAND_COUNT) (stageMask and (1 shl i)) != 0 else bassOn
-                if (active) {
-                    val b0 = nb0[i].toDouble()
-                    val b1 = nb1[i].toDouble()
-                    val b2 = nb2[i].toDouble()
-                    val a1 = na1[i].toDouble()
-                    val a2 = na2[i].toDouble()
+                if (tb0[i] != 1f || tb1[i] != 0f || ta1[i] != 0f) {
+                    val b0 = tb0[i].toDouble()
+                    val b1 = tb1[i].toDouble()
+                    val b2 = tb2[i].toDouble()
+                    val a1 = ta1[i].toDouble()
+                    val a2 = ta2[i].toDouble()
                     val nre = b0 + b1 * c + b2 * c2
                     val nim = -(b1 * s + b2 * s2)
                     val dre = 1.0 + a1 * c + a2 * c2
@@ -760,15 +831,15 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
         val a = 10.0.pow(gainDb / 40.0)
         val alpha = sw / (2.0 * PEAKING_Q.toDouble())
         val a0 = 1.0 + alpha / a
-        nb0[index] = ((1.0 + alpha * a) / a0).toFloat()
-        nb1[index] = (-2.0 * cw / a0).toFloat()
-        nb2[index] = ((1.0 - alpha * a) / a0).toFloat()
+        tb0[index] = ((1.0 + alpha * a) / a0).toFloat()
+        tb1[index] = (-2.0 * cw / a0).toFloat()
+        tb2[index] = ((1.0 - alpha * a) / a0).toFloat()
         // [filter] subtracts both feedback coefficients, so these hold RBJ's a1 and a2 verbatim:
         // a1 = −2cos(w0)/a0. The sign this file used to carry (+2cos) mirrored each pole pair through
         // the origin, turning every bell into its own inverse — a +6 dB band measured −42.9 dB at its
         // own frequency and +46 dB at Nyquist, which is silence plus a buzz rather than an equaliser.
-        na1[index] = (-2.0 * cw / a0).toFloat()
-        na2[index] = ((1.0 - alpha / a) / a0).toFloat()
+        ta1[index] = (-2.0 * cw / a0).toFloat()
+        ta2[index] = ((1.0 - alpha / a) / a0).toFloat()
     }
 
     private fun setLowShelf(index: Int, hz: Float, gainDb: Float, q: Float) {
@@ -786,16 +857,33 @@ class SoundFxAudioProcessor : BaseAudioProcessor() {
         val alpha = sw / 2.0 * sqrt(inner)
         val cross = 2.0 * sqrtA * alpha
         val a0 = (a + 1.0) + (a - 1.0) * cw + cross
-        nb0[index] = (a * ((a + 1.0) - (a - 1.0) * cw + cross) / a0).toFloat()
-        nb1[index] = (2.0 * a * ((a - 1.0) - (a + 1.0) * cw) / a0).toFloat()
-        nb2[index] = (a * ((a + 1.0) - (a - 1.0) * cw - cross) / a0).toFloat()
-        na1[index] = (-2.0 * ((a - 1.0) + (a + 1.0) * cw) / a0).toFloat()
-        na2[index] = (((a + 1.0) + (a - 1.0) * cw - cross) / a0).toFloat()
+        tb0[index] = (a * ((a + 1.0) - (a - 1.0) * cw + cross) / a0).toFloat()
+        tb1[index] = (2.0 * a * ((a - 1.0) - (a + 1.0) * cw) / a0).toFloat()
+        tb2[index] = (a * ((a + 1.0) - (a - 1.0) * cw - cross) / a0).toFloat()
+        ta1[index] = (-2.0 * ((a - 1.0) + (a + 1.0) * cw) / a0).toFloat()
+        ta2[index] = (((a + 1.0) + (a - 1.0) * cw - cross) / a0).toFloat()
+    }
+
+    private fun setHighShelf(index: Int, hz: Float, gainDb: Float) {
+        if (gainDb == 0f || hz >= sampleRate * 0.45f) {
+            bypassStage(index)
+            return
+        }
+        val a = 10.0.pow(gainDb / 40.0)
+        val w0 = TWO_PI_DOUBLE * hz.toDouble() / sampleRate.toDouble()
+        val cw = cos(w0)
+        val cross = 2.0 * sqrt(a) * (sin(w0) / 2.0 * sqrt(2.0))
+        val a0 = (a + 1.0) - (a - 1.0) * cw + cross
+        tb0[index] = (a * ((a + 1.0) + (a - 1.0) * cw + cross) / a0).toFloat()
+        tb1[index] = (-2.0 * a * ((a - 1.0) + (a + 1.0) * cw) / a0).toFloat()
+        tb2[index] = (a * ((a + 1.0) + (a - 1.0) * cw - cross) / a0).toFloat()
+        ta1[index] = (2.0 * ((a - 1.0) - (a + 1.0) * cw) / a0).toFloat()
+        ta2[index] = (((a + 1.0) - (a - 1.0) * cw - cross) / a0).toFloat()
     }
 
     private fun bypassStage(index: Int) {
-        nb0[index] = 1f; nb1[index] = 0f; nb2[index] = 0f
-        na1[index] = 0f; na2[index] = 0f
+        tb0[index] = 1f; tb1[index] = 0f; tb2[index] = 0f
+        ta1[index] = 0f; ta2[index] = 0f
     }
 
     /**

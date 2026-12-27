@@ -52,6 +52,7 @@ object AppDialogs {
         val sheet = LayoutInflater.from(activity).inflate(R.layout.dialog_choice, null, false)
         val dialog = AlertDialog.Builder(activity).setView(sheet).create()
         dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        if (!com.sonicpulse.music.ui.motion.Motion.enabled) dialog.window?.setWindowAnimations(0)
 
         sheet.findViewById<TextView>(R.id.tvChoiceTitle).text = title
         val subtitleView = sheet.findViewById<TextView>(R.id.tvChoiceSubtitle)
@@ -130,6 +131,7 @@ object AppDialogs {
         val sheet = LayoutInflater.from(activity).inflate(R.layout.dialog_new_playlist, null, false)
         val dialog = AlertDialog.Builder(activity).setView(sheet).create()
         dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        if (!com.sonicpulse.music.ui.motion.Motion.enabled) dialog.window?.setWindowAnimations(0)
         dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
 
         val input = sheet.findViewById<EditText>(R.id.etPlaylistName)

@@ -11,7 +11,7 @@ import android.graphics.drawable.Drawable
 /** Foreground of the mini player: a wash of the cover colour plus a thin progress line. */
 class MiniGlowDrawable(private val density: Float) : Drawable() {
     private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        strokeCap = Paint.Cap.ROUND
+        strokeCap = Paint.Cap.BUTT
         strokeWidth = 2.5f * density
     }
     private val wash = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -43,9 +43,9 @@ class MiniGlowDrawable(private val density: Float) : Drawable() {
     override fun draw(canvas: Canvas) {
         val w = bounds.width().toFloat()
         val h = bounds.height().toFloat()
-        canvas.drawRoundRect(0f, 0f, w, h, 26f * density, 26f * density, wash)
-        val inset = 24f * density
-        val y = h - 3f * density
+        canvas.drawRect(0f, 0f, w, h, wash)
+        val inset = 0f
+        val y = h - 1.25f * density
         if (progress > 0f) canvas.drawLine(inset, y, inset + (w - inset * 2) * progress, y, line)
     }
 

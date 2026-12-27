@@ -1,6 +1,9 @@
 package com.sonicpulse.music.ui.motion
 
 import android.animation.ValueAnimator
+import android.app.Activity
+import com.sonicpulse.music.R
+import com.sonicpulse.music.data.AccountPrefs
 import android.view.View
 import android.view.animation.PathInterpolator
 import androidx.core.view.doOnPreDraw
@@ -14,8 +17,23 @@ object Motion {
     /** Fast start, long soft landing. */
     val emphasized = PathInterpolator(0.2f, 0f, 0f, 1f)
 
-    /** False when the user has switched system animations off. */
-    val enabled: Boolean get() = ValueAnimator.areAnimatorsEnabled()
+    /** False in Minimal mode, or when system animations are switched off. */
+    val enabled: Boolean
+        get() = !AccountPrefs.minimalMotion && ValueAnimator.areAnimatorsEnabled()
+
+    /** A duration that collapses to nothing when motion is off. */
+    fun ms(duration: Long): Long = if (enabled) duration else 0L
+
+    /**
+     * Call before super.onCreate(). Minimal mode swaps the press animation for none and removes
+     * window and bottom-sheet transitions through a theme overlay.
+     */
+    fun applyMode(activity: Activity) {
+        AccountPrefs.init(activity)
+        if (!AccountPrefs.minimalMotion) return
+        activity.theme.applyStyle(R.style.ThemeOverlay_SonicPulse_Minimal, true)
+        activity.window.setWindowAnimations(0)
+    }
 
     fun spring(
         view: View,
@@ -24,6 +42,10 @@ object Motion {
         stiffness: Float = 420f,
         damping: Float = 0.72f
     ) {
+        if (!enabled) {
+            property.setValue(view, target)
+            return
+        }
         val key = property.hashCode() or 0x7f000000
         @Suppress("UNCHECKED_CAST")
         val anim = view.getTag(key) as? SpringAnimation

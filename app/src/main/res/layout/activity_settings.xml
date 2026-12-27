@@ -20,7 +20,7 @@
 
         <ImageButton
             android:id="@+id/btnSettingsBack"
-            android:stateListAnimator="@animator/press_scale"
+            android:stateListAnimator="?attr/pressAnimator"
             android:layout_width="42dp"
             android:layout_height="42dp"
             android:background="@drawable/bg_glass_circle"
@@ -71,6 +71,115 @@
             android:paddingStart="16dp"
             android:paddingEnd="16dp">
 
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:layout_marginTop="8dp"
+                android:layout_marginBottom="9dp"
+                android:text="Appearance"
+                android:textColor="@color/text_primary"
+                android:textSize="17sp"
+                android:textStyle="bold" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="14dp"
+                android:background="@drawable/bg_settings_card"
+                android:orientation="vertical"
+                android:padding="12dp">
+
+                <LinearLayout
+                    android:id="@+id/optMotionNormal"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_settings_option"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:padding="11dp"
+                    android:stateListAnimator="?attr/pressAnimator">
+
+                    <ImageView
+                        android:id="@+id/ivMotionNormalCheck"
+                        android:layout_width="22dp"
+                        android:layout_height="22dp"
+                        android:contentDescription="Selected"
+                        android:src="@drawable/ic_check"
+                        app:tint="@color/text_primary" />
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="11dp"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Normal"
+                            android:textColor="@color/text_primary"
+                            android:textSize="14.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="1dp"
+                            android:text="Smooth transitions and animations"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+                </LinearLayout>
+                <LinearLayout
+                    android:id="@+id/optMotionMinimal"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_settings_option"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:padding="11dp"
+                    android:stateListAnimator="?attr/pressAnimator">
+
+                    <ImageView
+                        android:id="@+id/ivMotionMinimalCheck"
+                        android:layout_width="22dp"
+                        android:layout_height="22dp"
+                        android:contentDescription="Selected"
+                        android:src="@drawable/ic_check"
+                        app:tint="@color/text_primary" />
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="11dp"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Minimal"
+                            android:textColor="@color/text_primary"
+                            android:textSize="14.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="1dp"
+                            android:text="No animations. Screens change instantly"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+                </LinearLayout>
+            </LinearLayout>
+
             <!-- ============ STREAM QUALITY ============ -->
             <TextView
                 android:layout_width="wrap_content"
@@ -78,8 +187,7 @@
                 android:layout_marginStart="6dp"
                 android:layout_marginTop="8dp"
                 android:layout_marginBottom="9dp"
-                android:letterSpacing="0.09"
-                android:text="STREAMING QUALITY"
+                                android:text="Streaming quality"
                 android:textColor="@color/text_muted"
                 android:textSize="11.5sp"
                 android:textStyle="bold" />
@@ -293,8 +401,7 @@
                 android:layout_marginStart="6dp"
                 android:layout_marginTop="22dp"
                 android:layout_marginBottom="9dp"
-                android:letterSpacing="0.09"
-                android:text="OFFLINE CACHE"
+                                android:text="Offline cache"
                 android:textColor="@color/text_muted"
                 android:textSize="11.5sp"
                 android:textStyle="bold" />
@@ -357,7 +464,7 @@
 
                     <TextView
                         android:id="@+id/btnCachePreset50"
-                        android:stateListAnimator="@animator/press_scale"
+                        android:stateListAnimator="?attr/pressAnimator"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:background="@drawable/bg_btn_ghost"
@@ -374,7 +481,7 @@
 
                     <TextView
                         android:id="@+id/btnCachePreset150"
-                        android:stateListAnimator="@animator/press_scale"
+                        android:stateListAnimator="?attr/pressAnimator"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginStart="7dp"
@@ -392,7 +499,7 @@
 
                     <TextView
                         android:id="@+id/btnCachePreset300"
-                        android:stateListAnimator="@animator/press_scale"
+                        android:stateListAnimator="?attr/pressAnimator"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginStart="7dp"
@@ -410,7 +517,7 @@
 
                     <TextView
                         android:id="@+id/btnCachePreset600"
-                        android:stateListAnimator="@animator/press_scale"
+                        android:stateListAnimator="?attr/pressAnimator"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginStart="7dp"
@@ -462,7 +569,7 @@
 
                     <TextView
                         android:id="@+id/btnClearCache"
-                        android:stateListAnimator="@animator/press_scale"
+                        android:stateListAnimator="?attr/pressAnimator"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:background="@drawable/bg_btn_outline"
@@ -499,8 +606,7 @@
                 android:layout_marginStart="6dp"
                 android:layout_marginTop="22dp"
                 android:layout_marginBottom="9dp"
-                android:letterSpacing="0.09"
-                android:text="PLAYBACK"
+                                android:text="Playback"
                 android:textColor="@color/text_muted"
                 android:textSize="11.5sp"
                 android:textStyle="bold" />

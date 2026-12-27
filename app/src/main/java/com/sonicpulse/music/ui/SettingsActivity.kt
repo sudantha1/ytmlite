@@ -68,6 +68,7 @@ class SettingsActivity : AppCompatActivity() {
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
         )
+        com.sonicpulse.music.ui.motion.Motion.applyMode(this)
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_settings)
 
@@ -95,6 +96,30 @@ class SettingsActivity : AppCompatActivity() {
         setupQualityOptions()
         setupCacheControls()
         setupResumeRow()
+        setupMotionMode()
+    }
+
+    // ---- APPEARANCE ----
+
+    private fun setupMotionMode() {
+        val options = listOf(
+            Triple(R.id.optMotionNormal, R.id.ivMotionNormalCheck, false),
+            Triple(R.id.optMotionMinimal, R.id.ivMotionMinimalCheck, true)
+        )
+        options.forEach { (rowId, checkId, minimal) ->
+            val row = findViewById<LinearLayout>(rowId)
+            val selected = AccountPrefs.minimalMotion == minimal
+            row.setBackgroundResource(
+                if (selected) R.drawable.bg_settings_option_selected else R.drawable.bg_settings_option
+            )
+            findViewById<ImageView>(checkId).visibility = if (selected) View.VISIBLE else View.INVISIBLE
+            row.setOnClickListener {
+                if (AccountPrefs.minimalMotion != minimal) {
+                    AccountPrefs.minimalMotion = minimal
+                    recreate()
+                }
+            }
+        }
     }
 
     override fun onResume() {
