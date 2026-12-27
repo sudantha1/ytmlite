@@ -56,6 +56,7 @@ import com.sonicpulse.music.data.SonicPulseEngine
 import com.sonicpulse.music.player.PlaybackService
 import com.sonicpulse.music.player.PlaybackStateStore
 import com.sonicpulse.music.player.SleepTimerManager
+import com.sonicpulse.music.player.SoundState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -584,7 +585,14 @@ class NowPlayingActivity : AppCompatActivity() {
             null -> "Download" to R.drawable.ic_download
         }
 
+        SoundState.init(applicationContext)
+        val studioLabel = if (SoundState.enabled) {
+            "Sound Studio • ${SoundState.activePresetLabel()}"
+        } else {
+            "Sound Studio (Effects)"
+        }
         val actions = mutableListOf(
+            "studio" to (studioLabel to R.drawable.ic_tune),
             "download" to (downloadLabel to downloadIcon),
             "details" to ("Song details" to R.drawable.ic_lyrics),
             "radio" to ("Start radio" to R.drawable.ic_trending),
@@ -637,6 +645,7 @@ class NowPlayingActivity : AppCompatActivity() {
                 setOnClickListener {
                     sheet.dismiss()
                     when (id) {
+                        "studio" -> showSoundStudioSheet()
                         "download" -> handleDownloadOptionClick(song)
                         "details" -> showSongDetails()
                         "radio" -> startRadioFromCurrentSong()
@@ -647,10 +656,10 @@ class NowPlayingActivity : AppCompatActivity() {
                     }
                 }
             }
-            val iconTint = if (id == "download" && task?.status == com.sonicpulse.music.download.DownloadStatus.COMPLETED) {
-                Color.parseColor("#FFB74D")
-            } else {
-                ContextCompat.getColor(this@NowPlayingActivity, R.color.text_secondary)
+            val iconTint = when {
+                id == "studio" && SoundState.enabled -> ContextCompat.getColor(this@NowPlayingActivity, R.color.studio_cyan)
+                id == "download" && task?.status == com.sonicpulse.music.download.DownloadStatus.COMPLETED -> Color.parseColor("#FFB74D")
+                else -> ContextCompat.getColor(this@NowPlayingActivity, R.color.text_secondary)
             }
             val image = ImageView(this).apply {
                 setImageResource(icon)
@@ -668,6 +677,41 @@ class NowPlayingActivity : AppCompatActivity() {
             content.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(50)))
         }
         sheet.setContentView(content)
+        sheet.show()
+    }
+
+    private fun showSoundStudioSheet() {
+        val sheet = BottomSheetDialog(this)
+        val sheetHeight = (resources.displayMetrics.heightPixels * 0.88f).toInt()
+        val container = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                val r = dp(28).toFloat()
+                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+                setColor(ContextCompat.getColor(this@NowPlayingActivity, R.color.bg_dark))
+            }
+            setPadding(0, dp(6), 0, 0)
+        }
+        val studio = SoundTabView(this, showDoneButton = true).apply {
+            onSoundChanged = {
+                mediaController?.let { c ->
+                    runCatching { c.playbackParameters = SoundState.playbackParameters() }
+                    runCatching { c.sendCustomCommand(PlaybackService.CMD_SET_SOUND, Bundle.EMPTY) }
+                }
+            }
+            onDone = { sheet.dismiss() }
+        }
+        container.addView(studio, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, sheetHeight))
+        sheet.setContentView(container)
+        sheet.setOnShowListener {
+            sheet.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)?.let { bs ->
+                bs.setBackgroundColor(Color.TRANSPARENT)
+                BottomSheetBehavior.from(bs).apply {
+                    state = BottomSheetBehavior.STATE_EXPANDED
+                    skipCollapsed = true
+                    isDraggable = false
+                }
+            }
+        }
         sheet.show()
     }
 

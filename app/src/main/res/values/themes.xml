@@ -16,9 +16,20 @@
     <color name="text_primary">#FFFFFF</color>
     <color name="text_secondary">#B3B3B3</color>
     <color name="text_muted">#808080</color>
-    <!-- Effects tab accents: the reference design is red, everything else stays monochrome. -->
+    <!-- Effects tab accents: sound_accent kept for legacy danger badges; studio_* drives Sound Studio -->
     <color name="sound_accent">#FFE4544C</color>
     <color name="sound_accent_soft">#33E4544C</color>
+    <color name="studio_card">#FF131417</color>
+    <color name="studio_card_elevated">#FF1B1D22</color>
+    <color name="studio_stroke">#22FFFFFF</color>
+    <color name="studio_cyan">#FF22D3EE</color>
+    <color name="studio_cyan_soft">#2922D3EE</color>
+    <color name="studio_coral">#FFFF6B57</color>
+    <color name="studio_coral_soft">#29FF6B57</color>
+    <color name="studio_violet">#FFA78BFA</color>
+    <color name="studio_violet_soft">#29A78BFA</color>
+    <color name="studio_mint">#FF34D399</color>
+    <color name="studio_mint_soft">#2934D399</color>
     <color name="divider_dark">#2A2A2A</color>
 
     <!-- Now-playing screen. The pale fill is replaced at runtime by a colour pulled out of the

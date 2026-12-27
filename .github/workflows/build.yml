@@ -2,7 +2,7 @@ name: Build SonicPulse APK
 
 on:
   push:
-    branches: [ main, master, 'arena/**' ]
+    branches: [ main, master, 'New-branch2', 'arena/**' ]
   pull_request:
   workflow_dispatch:
 

@@ -393,6 +393,8 @@ class MainActivity : AppCompatActivity() {
         refreshFavoriteUrls()
         if (currentTab == MainTab.LIBRARY) {
             loadLibraryTab(forceRemote = false)
+        } else if (currentTab == MainTab.EFFECTS) {
+            soundTab?.refresh()
         }
     }
 
