@@ -76,6 +76,7 @@
 
                 <ImageButton
                     android:id="@+id/btnHomeSettings"
+                    android:stateListAnimator="@animator/press_scale"
                     android:layout_width="40dp"
                     android:layout_height="40dp"
                     android:layout_marginEnd="8dp"
@@ -88,6 +89,7 @@
 
                 <ImageButton
                     android:id="@+id/btnHomeHistory"
+                    android:stateListAnimator="@animator/press_scale"
                     android:layout_width="40dp"
                     android:layout_height="40dp"
                     android:layout_marginEnd="8dp"
@@ -100,6 +102,7 @@
 
                 <ImageView
                     android:id="@+id/btnHomeAccount"
+                    android:stateListAnimator="@animator/press_scale"
                     android:layout_width="38dp"
                     android:layout_height="38dp"
                     android:background="@drawable/bg_glass_circle"
@@ -200,6 +203,7 @@
 
                 <ImageButton
                     android:id="@+id/btnClearSearch"
+                    android:stateListAnimator="@animator/press_scale"
                     android:layout_width="32dp"
                     android:layout_height="32dp"
                     android:background="?attr/selectableItemBackgroundBorderless"
@@ -249,6 +253,7 @@
 
                     <TextView
                         android:id="@+id/btnClearRecentSearches"
+                        android:stateListAnimator="@animator/press_scale"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:paddingHorizontal="8dp"
@@ -336,6 +341,7 @@
 
                     <ImageView
                         android:id="@+id/btnLibraryAccount"
+                        android:stateListAnimator="@animator/press_scale"
                         android:layout_width="38dp"
                         android:layout_height="38dp"
                         android:background="@drawable/bg_glass_circle"
@@ -390,6 +396,7 @@
 
                     <ImageButton
                         android:id="@+id/btnCloseLibrarySearch"
+                        android:stateListAnimator="@animator/press_scale"
                         android:layout_width="28dp"
                         android:layout_height="28dp"
                         android:background="?attr/selectableItemBackgroundBorderless"
@@ -410,6 +417,7 @@
 
                     <LinearLayout
                         android:id="@+id/btnLibrarySort"
+                        android:stateListAnimator="@animator/press_scale"
                         android:layout_width="wrap_content"
                         android:layout_height="34dp"
                         android:background="@drawable/bg_glass_pill_bar"
@@ -439,6 +447,7 @@
 
                     <ImageButton
                         android:id="@+id/btnLibrarySortDir"
+                        android:stateListAnimator="@animator/press_scale"
                         android:layout_width="34dp"
                         android:layout_height="34dp"
                         android:layout_marginStart="8dp"
@@ -455,6 +464,7 @@
 
                     <ImageButton
                         android:id="@+id/btnLibrarySearchToggle"
+                        android:stateListAnimator="@animator/press_scale"
                         android:layout_width="36dp"
                         android:layout_height="36dp"
                         android:layout_marginEnd="6dp"
@@ -466,6 +476,7 @@
 
                     <ImageButton
                         android:id="@+id/btnLibraryViewToggle"
+                        android:stateListAnimator="@animator/press_scale"
                         android:layout_width="36dp"
                         android:layout_height="36dp"
                         android:background="@drawable/bg_glass_circle"
@@ -504,6 +515,7 @@
             <!-- Floating "+ New playlist" Expressive Pill FAB -->
             <LinearLayout
                 android:id="@+id/fabNewPlaylist"
+                android:stateListAnimator="@animator/press_scale"
                 android:layout_width="wrap_content"
                 android:layout_height="48dp"
                 android:layout_gravity="bottom|end"
@@ -626,6 +638,7 @@
 
                 <ImageButton
                     android:id="@+id/btnDockPlayPause"
+                    android:stateListAnimator="@animator/press_scale"
                     android:layout_width="40dp"
                     android:layout_height="40dp"
                     android:background="@drawable/bg_play_rect"
@@ -637,6 +650,7 @@
 
                 <ImageButton
                     android:id="@+id/btnDockNext"
+                    android:stateListAnimator="@animator/press_scale"
                     android:layout_width="34dp"
                     android:layout_height="34dp"
                     android:layout_marginStart="4dp"
@@ -649,6 +663,7 @@
 
                 <ImageButton
                     android:id="@+id/btnDockSearch"
+                    android:stateListAnimator="@animator/press_scale"
                     android:layout_width="38dp"
                     android:layout_height="38dp"
                     android:layout_marginStart="6dp"
@@ -663,6 +678,7 @@
             
             <LinearLayout
                 android:id="@+id/miniPlayer"
+                android:stateListAnimator="@animator/press_scale"
                 android:layout_width="match_parent"
                 android:layout_height="64dp"
                 android:layout_gravity="bottom"
@@ -720,6 +736,7 @@
 
                 <ImageButton
                     android:id="@+id/btnMiniPrev"
+                    android:stateListAnimator="@animator/press_scale"
                     android:layout_width="36dp"
                     android:layout_height="36dp"
                     android:background="?attr/selectableItemBackgroundBorderless"
@@ -731,6 +748,7 @@
 
                 <ImageButton
                     android:id="@+id/btnMiniPlayPause"
+                    android:stateListAnimator="@animator/press_scale"
                     android:layout_width="44dp"
                     android:layout_height="44dp"
                     android:layout_marginHorizontal="4dp"
@@ -743,6 +761,7 @@
 
                 <ImageButton
                     android:id="@+id/btnMiniNext"
+                    android:stateListAnimator="@animator/press_scale"
                     android:layout_width="36dp"
                     android:layout_height="36dp"
                     android:background="?attr/selectableItemBackgroundBorderless"

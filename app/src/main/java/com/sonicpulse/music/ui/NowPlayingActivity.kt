@@ -40,6 +40,12 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.palette.graphics.Palette
+import android.animation.ValueAnimator
+import android.view.MotionEvent
+import android.view.ViewConfiguration
+import androidx.dynamicanimation.animation.DynamicAnimation
+import com.sonicpulse.music.ui.motion.Motion
+import com.sonicpulse.music.ui.motion.WaveSeekBar
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import coil.load
@@ -118,6 +124,11 @@ class NowPlayingActivity : AppCompatActivity() {
     private var isCurrentFav = false
     private var lastArtUrl: String? = null
     private var metadataRequestId = 0
+    private var shownTitle: String? = null
+    private var ambientColors: IntArray? = null
+    private var ambientAnimator: ValueAnimator? = null
+    private var cornerAnimator: ValueAnimator? = null
+    private var lastPlayingShape: Boolean? = null
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -212,6 +223,65 @@ class NowPlayingActivity : AppCompatActivity() {
         }
 
         setupListeners()
+        installArtworkGestures()
+        if (savedInstanceState == null) playEntrance()
+    }
+
+    /** The screen assembles from the cover down while it slides up. */
+    private fun playEntrance() {
+        val root = rootContainer as ViewGroup
+        for (i in 0 until root.childCount) {
+            Motion.enter(root.getChildAt(i), dyDp = 36f, delay = 80L + i * 45L, duration = 480L)
+        }
+    }
+
+    /** Swipe the cover sideways to skip, or down to close the player. */
+    private fun installArtworkGestures() {
+        val area = ivArtwork.parent as View
+        val slop = ViewConfiguration.get(this).scaledTouchSlop
+        val density = resources.displayMetrics.density
+        var downX = 0f
+        var downY = 0f
+        var axis = 0 // 0 undecided, 1 horizontal, 2 vertical
+        area.isClickable = true
+        area.setOnTouchListener { _, event ->
+            val dx = event.rawX - downX
+            val dy = event.rawY - downY
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.rawX
+                    downY = event.rawY
+                    axis = 0
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (axis == 0 && (kotlin.math.abs(dx) > slop || kotlin.math.abs(dy) > slop)) {
+                        axis = if (kotlin.math.abs(dx) > kotlin.math.abs(dy)) 1 else 2
+                    }
+                    if (axis == 1) {
+                        ivArtwork.translationX = dx
+                        ivArtwork.rotation = dx / ivArtwork.width.coerceAtLeast(1) * 8f
+                    } else if (axis == 2) {
+                        rootContainer.translationY = dy.coerceAtLeast(0f) * 0.6f
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val released = event.actionMasked == MotionEvent.ACTION_UP
+                    val c = mediaController
+                    if (released && axis == 2 && dy > 140 * density) {
+                        finish()
+                    } else {
+                        if (released && axis == 1 && kotlin.math.abs(dx) > 90 * density) {
+                            if (dx < 0 && c?.hasNextMediaItem() == true) c.seekToNextMediaItem()
+                            else if (dx > 0 && c?.hasPreviousMediaItem() == true) c.seekToPreviousMediaItem()
+                        }
+                        Motion.spring(ivArtwork, DynamicAnimation.TRANSLATION_X, 0f)
+                        Motion.spring(ivArtwork, DynamicAnimation.ROTATION, 0f)
+                        Motion.spring(rootContainer, DynamicAnimation.TRANSLATION_Y, 0f)
+                    }
+                }
+            }
+            true
+        }
     }
 
     override fun finish() {
@@ -272,7 +342,6 @@ class NowPlayingActivity : AppCompatActivity() {
         btnNowMore.setOnClickListener { showSongOptions() }
 
         btnShare.setOnClickListener {
-            bounceView(it)
             val item = mediaController?.currentMediaItem ?: return@setOnClickListener
             val title = item.mediaMetadata.title?.toString().orEmpty()
             val url = SongItem.normalizeUrl(item.mediaId)
@@ -285,7 +354,7 @@ class NowPlayingActivity : AppCompatActivity() {
         }
 
         btnFavorite.setOnClickListener {
-            bounceView(it)
+            Motion.pop(it)
             val item = mediaController?.currentMediaItem ?: return@setOnClickListener
             val md = item.mediaMetadata
             val song = SongItem(
@@ -308,13 +377,11 @@ class NowPlayingActivity : AppCompatActivity() {
         }
 
         btnPlayPause.setOnClickListener {
-            bounceView(it, scale = 0.93f)
             val c = mediaController ?: return@setOnClickListener
             if (c.isPlaying) c.pause() else c.play()
         }
 
         btnPrev.setOnClickListener {
-            bounceView(it, scale = 0.92f)
             val c = mediaController ?: return@setOnClickListener
             if (c.currentPosition > 4_000L || !c.hasPreviousMediaItem()) {
                 c.seekTo(0L)
@@ -324,7 +391,6 @@ class NowPlayingActivity : AppCompatActivity() {
         }
 
         btnNext.setOnClickListener {
-            bounceView(it, scale = 0.92f)
             val c = mediaController ?: return@setOnClickListener
             if (c.hasNextMediaItem()) c.seekToNextMediaItem()
         }
@@ -376,15 +442,33 @@ class NowPlayingActivity : AppCompatActivity() {
         }
     }
 
-    private fun bounceView(view: View, scale: Float = 1.15f) {
-        view.animate().scaleX(scale).scaleY(scale).setDuration(85).withEndAction {
-            view.animate().scaleX(1f).scaleY(1f).setDuration(110).start()
-        }.start()
-    }
-
     private fun setPlayPauseGlyph(isPlaying: Boolean) {
         ivPlayPause.setImageResource(if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play)
         tvPlayPauseLabel.text = if (isPlaying) "Pause" else "Play"
+        (seekBar as? WaveSeekBar)?.isWaving = isPlaying
+        morphPlayButton(isPlaying)
+    }
+
+    /** A capsule at rest, a squarer block while playing, with the glyph popping on each change. */
+    private fun morphPlayButton(isPlaying: Boolean) {
+        if (lastPlayingShape == isPlaying) return
+        val first = lastPlayingShape == null
+        lastPlayingShape = isPlaying
+        val ripple = btnPlayPause.background.mutate() as? android.graphics.drawable.RippleDrawable
+        val shape = ripple?.getDrawable(0) as? GradientDrawable ?: return
+        val to = dp(if (isPlaying) 18 else 31).toFloat()
+        cornerAnimator?.cancel()
+        if (first) {
+            shape.cornerRadius = to
+            return
+        }
+        cornerAnimator = ValueAnimator.ofFloat(shape.cornerRadius, to).apply {
+            duration = 340L
+            interpolator = Motion.emphasized
+            addUpdateListener { shape.cornerRadius = it.animatedValue as Float }
+            start()
+        }
+        Motion.pop(ivPlayPause)
     }
 
     /**
@@ -410,8 +494,7 @@ class NowPlayingActivity : AppCompatActivity() {
     /** Re-applies the current accent to everything that is tinted by the artwork. */
     private fun repaintAmbient() {
         val accent = ColorStateList.valueOf(ambientAccent)
-        seekBar.progressTintList = accent
-        seekBar.thumbTintList = accent
+        (seekBar as? WaveSeekBar)?.waveColor = ambientAccent
         pbBuffering.indeterminateTintList = accent
         btnPlayPause.backgroundTintList = accent
         tvSleepBadge.setTextColor(accent)
@@ -421,12 +504,9 @@ class NowPlayingActivity : AppCompatActivity() {
     }
 
     private fun animateArtworkState(isPlaying: Boolean) {
-        val target = if (isPlaying) 1.0f else 0.93f
-        ivArtwork.animate()
-            .scaleX(target)
-            .scaleY(target)
-            .setDuration(240)
-            .start()
+        val target = if (isPlaying) 1.0f else 0.86f
+        Motion.spring(ivArtwork, DynamicAnimation.SCALE_X, target, stiffness = 260f, damping = 0.6f)
+        Motion.spring(ivArtwork, DynamicAnimation.SCALE_Y, target, stiffness = 260f, damping = 0.6f)
     }
 
     private fun syncAll() {
@@ -445,6 +525,13 @@ class NowPlayingActivity : AppCompatActivity() {
         val c = mediaController ?: return
         val item = c.currentMediaItem
         val md = c.mediaMetadata
+        val newTitle = md.title?.toString().orEmpty()
+        if (shownTitle != null && shownTitle != newTitle) {
+            Motion.enter(tvTitle, dxDp = 40f)
+            Motion.enter(tvArtist, dxDp = 40f, delay = 60L)
+            Motion.pop(ivArtwork, from = 0.8f)
+        }
+        shownTitle = newTitle
         tvTitle.text = md.title ?: ""
         tvArtist.text = md.artist ?: ""
         // Long titles and credit strings scroll into view rather than being cut at the column edge.
@@ -505,14 +592,28 @@ class NowPlayingActivity : AppCompatActivity() {
             ) ?: baseBg
             val topColor = ColorUtils.blendARGB(dominant, Color.BLACK, 0.42f)
             val midColor = ColorUtils.blendARGB(dominant, baseBg, 0.72f)
-            val gradient = GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(topColor, midColor, baseBg)
-            )
-            rootContainer.background = gradient
+            fadeAmbientTo(intArrayOf(topColor, midColor, baseBg))
             ambientSurface = ColorUtils.blendARGB(dominant, Color.BLACK, 0.62f)
             palette?.let { ambientAccent = readableAccent(it) }
             repaintAmbient()
+        }
+    }
+
+    /** Cross-fades the backdrop from the last cover's colours to this one's. */
+    private fun fadeAmbientTo(target: IntArray) {
+        val from = ambientColors ?: IntArray(3) { ContextCompat.getColor(this, R.color.bg_dark) }
+        val gradient = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, from.copyOf())
+        rootContainer.background = gradient
+        ambientAnimator?.cancel()
+        ambientAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 700L
+            addUpdateListener { animation ->
+                val t = animation.animatedValue as Float
+                val colors = IntArray(3) { ColorUtils.blendARGB(from[it], target[it], t) }
+                ambientColors = colors
+                gradient.colors = colors
+            }
+            start()
         }
     }
 

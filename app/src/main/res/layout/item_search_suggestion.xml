@@ -46,6 +46,7 @@
 
         <ImageButton
             android:id="@+id/btnRemoveSuggestion"
+            android:stateListAnimator="@animator/press_scale"
             android:layout_width="34dp"
             android:layout_height="34dp"
             android:background="?attr/selectableItemBackgroundBorderless"
@@ -57,6 +58,7 @@
 
         <ImageButton
             android:id="@+id/btnInsertSuggestion"
+            android:stateListAnimator="@animator/press_scale"
             android:layout_width="34dp"
             android:layout_height="34dp"
             android:background="?attr/selectableItemBackgroundBorderless"

@@ -63,6 +63,7 @@
 
     <ImageButton
         android:id="@+id/btnDownMore"
+        android:stateListAnimator="@animator/press_scale"
         android:layout_width="40dp"
         android:layout_height="40dp"
         android:background="?attr/selectableItemBackgroundBorderless"

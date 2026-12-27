@@ -80,6 +80,7 @@
 
     <ImageButton
         android:id="@+id/btnQueueRemove"
+        android:stateListAnimator="@animator/press_scale"
         android:layout_width="38dp"
         android:layout_height="38dp"
         android:background="?attr/selectableItemBackgroundBorderless"

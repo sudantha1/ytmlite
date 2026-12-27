@@ -2,6 +2,17 @@ package com.sonicpulse.music
 
 import android.Manifest
 import android.animation.AnimatorSet
+import android.animation.ValueAnimator
+import android.graphics.RectF
+import android.graphics.drawable.LayerDrawable
+import android.view.MotionEvent
+import android.view.ViewConfiguration
+import androidx.core.graphics.ColorUtils
+import androidx.palette.graphics.Palette
+import com.sonicpulse.music.ui.motion.MiniGlowDrawable
+import com.sonicpulse.music.ui.motion.Motion
+import com.sonicpulse.music.ui.motion.NavIndicatorDrawable
+import kotlinx.coroutines.isActive
 import android.animation.ObjectAnimator
 import android.content.ComponentName
 import android.content.Context
@@ -144,6 +155,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var effectContainer: FrameLayout
     private var soundTab: SoundTabView? = null
 
+    // Motion
+    private lateinit var navIndicator: NavIndicatorDrawable
+    private lateinit var miniGlow: MiniGlowDrawable
+    private var miniProgressJob: Job? = null
+    private var accentAnimator: ValueAnimator? = null
+    private var lastMiniTitle: String? = null
+    private var lastAccentUrl: String? = null
+
     // Home views
     private lateinit var homeContainer: LinearLayout
     private lateinit var btnHomeSettings: ImageButton
@@ -277,6 +296,7 @@ class MainActivity : AppCompatActivity() {
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             syncPlayIcons(isPlaying)
+            trackMiniProgress()
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -354,6 +374,7 @@ class MainActivity : AppCompatActivity() {
         requestNotificationPermissionIfNeeded()
         setupAdapters()
         setupBottomNavActions()
+        installMotion()
         installDockCollapse()
         updateGreeting()
         setupListeners()
@@ -397,6 +418,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        miniProgressJob?.cancel()
         mediaController?.removeListener(playerListener)
         mediaController = null
         controllerFuture?.let { MediaController.releaseFuture(it) }
@@ -779,9 +801,6 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnMiniPlayPause.setOnClickListener {
-            it.animate().scaleX(0.92f).scaleY(0.92f).setDuration(80).withEndAction {
-                it.animate().scaleX(1f).scaleY(1f).setDuration(90).start()
-            }.start()
             val c = mediaController ?: return@setOnClickListener
             if (c.isPlaying) c.pause() else c.play()
         }
@@ -804,6 +823,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun switchTab(tab: MainTab) {
         if (currentTab == tab) return
+        val forward = tab.ordinal > currentTab.ordinal
         currentTab = tab
         renderNavSelection()
         updateDockTabIcon()
@@ -821,8 +841,12 @@ class MainActivity : AppCompatActivity() {
         searchContainer.visibility = if (tab == MainTab.SEARCH) View.VISIBLE else View.GONE
         libraryContainer.visibility = if (tab == MainTab.LIBRARY) View.VISIBLE else View.GONE
 
-        targetView.alpha = 0f
-        targetView.animate().alpha(1f).setDuration(150L).start()
+        Motion.enter(targetView, dxDp = if (forward) 48f else -48f, duration = 360L)
+        when (tab) {
+            MainTab.HOME -> Motion.cascade(rvHomeFeed)
+            MainTab.LIBRARY -> Motion.cascade(rvLibrary)
+            else -> Unit
+        }
 
         when (tab) {
             MainTab.HOME -> {
@@ -857,6 +881,7 @@ class MainActivity : AppCompatActivity() {
             rvHomeChips.visibility = View.VISIBLE
             homeChipAdapter.submit(homeChips.map { it.title }, activeHomeChipIndex)
         }
+        val firstFill = currentHomeSections.isEmpty()
         currentSpeedDial = data.speedDialSongs
         currentHomeSections.clear()
         currentHomeSections.addAll(data.sections)
@@ -879,6 +904,7 @@ class MainActivity : AppCompatActivity() {
                 currentHomeSections.toList(),
                 showLoadingFooter = false
             )
+            if (firstFill || isChipFiltered) Motion.cascade(rvHomeFeed)
         }
     }
 
@@ -1161,6 +1187,7 @@ class MainActivity : AppCompatActivity() {
                     tvSearchStatus.visibility = View.GONE
                     rvSearchResults.visibility = View.VISIBLE
                     searchResultAdapter.submit(results, favoriteUrls)
+                    Motion.cascade(rvSearchResults)
                 }
             }.onFailure { err ->
                 progressBar.visibility = View.GONE
@@ -2044,9 +2071,10 @@ class MainActivity : AppCompatActivity() {
         setDockCollapsed(false)
         if (miniPlayer.visibility != View.VISIBLE) {
             miniPlayer.alpha = 0f
-            miniPlayer.translationY = 40f
+            miniPlayer.translationY = 140f
             miniPlayer.visibility = View.VISIBLE
-            miniPlayer.animate().alpha(1f).translationY(0f).setDuration(220).start()
+            miniPlayer.animate().alpha(1f).translationY(0f).setDuration(420)
+                .setInterpolator(Motion.emphasized).start()
         }
         progressBar.visibility = View.VISIBLE
         // Clear any previous queue's pending radio continuation before installing this queue.
@@ -2106,9 +2134,10 @@ class MainActivity : AppCompatActivity() {
     private fun renderNavSelection() {
         navTabs.forEach { (tab, item) ->
             val selected = tab == currentTab
-            item.iconBox.setBackgroundResource(
-                if (selected) R.drawable.bg_glass_tab_active else android.R.color.transparent
-            )
+            if (selected) {
+                moveNavIndicator(animate = true)
+                Motion.pop(item.icon, from = 0.7f)
+            }
             ImageViewCompat.setImageTintList(
                 item.icon,
                 ColorStateList.valueOf(
@@ -2166,13 +2195,14 @@ class MainActivity : AppCompatActivity() {
         if (dockCollapsed == collapsed) return
         dockCollapsed = collapsed
 
-        val duration = 210L
+        val duration = 320L
         val slide = 72f * resources.displayMetrics.density
         if (collapsed) {
             miniDock.alpha = 0f
             miniDock.translationY = slide
             miniDock.visibility = View.VISIBLE
-            miniDock.animate().alpha(1f).translationY(0f).setDuration(duration).start()
+            miniDock.animate().alpha(1f).translationY(0f).setDuration(duration)
+                .setInterpolator(Motion.emphasized).start()
             navBar.animate().alpha(0f).translationY(slide * 0.45f).setDuration(duration)
                 .withEndAction { if (dockCollapsed) navBar.visibility = View.INVISIBLE }.start()
             miniPlayer.animate().alpha(0f).translationY(slide).setDuration(duration)
@@ -2185,7 +2215,8 @@ class MainActivity : AppCompatActivity() {
             miniPlayer.visibility = View.VISIBLE
             miniPlayer.alpha = 0f
             miniPlayer.translationY = slide
-            miniPlayer.animate().alpha(1f).translationY(0f).setDuration(duration).start()
+            miniPlayer.animate().alpha(1f).translationY(0f).setDuration(duration)
+                .setInterpolator(Motion.emphasized).start()
             miniDock.animate().alpha(0f).translationY(slide).setDuration(duration)
                 .withEndAction { if (!dockCollapsed) miniDock.visibility = View.INVISIBLE }.start()
         }
@@ -2318,6 +2349,15 @@ class MainActivity : AppCompatActivity() {
         }
         miniPlayer.visibility = View.VISIBLE
         val md = controller.mediaMetadata
+        val newTitle = md.title?.toString().orEmpty()
+        if (newTitle != lastMiniTitle) {
+            if (lastMiniTitle != null) {
+                Motion.enter(tvMiniTitle, dyDp = 14f)
+                Motion.enter(tvMiniArtist, dyDp = 14f, delay = 50L)
+                Motion.pop(ivMiniThumb, from = 0.7f)
+            }
+            lastMiniTitle = newTitle
+        }
         tvMiniTitle.text = md.title ?: ""
         tvMiniArtist.text = md.artist ?: ""
         tvMiniTitle.startMarqueeOnOverflow()
@@ -2332,6 +2372,8 @@ class MainActivity : AppCompatActivity() {
             placeholder(R.drawable.bg_rounded)
             error(R.drawable.bg_rounded)
         }
+        updateAccentFrom(thumbUrl)
+        trackMiniProgress()
         // The docked pill mirrors the same artwork/labels so the cross-fade shows no stale text.
         tvDockTitle.text = md.title ?: ""
         tvDockArtist.text = md.artist ?: ""
@@ -2343,6 +2385,127 @@ class MainActivity : AppCompatActivity() {
             transformations(RoundedCornersTransformation(12f))
             placeholder(R.drawable.bg_rounded)
             error(R.drawable.bg_rounded)
+        }
+    }
+
+    // ================= MOTION =================
+
+    private fun installMotion() {
+        val density = resources.displayMetrics.density
+        navIndicator = NavIndicatorDrawable(density)
+        navBar.background = LayerDrawable(
+            arrayOf(ContextCompat.getDrawable(this, R.drawable.bg_glass_nav)!!, navIndicator)
+        )
+        navBar.setPadding(dp(6), 0, dp(6), 0)
+        navBar.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> moveNavIndicator(animate = false) }
+
+        miniGlow = MiniGlowDrawable(density)
+        miniPlayer.foreground = miniGlow
+        installMiniGestures()
+    }
+
+    private fun moveNavIndicator(animate: Boolean) {
+        if (!::navIndicator.isInitialized) return
+        val item = navTabs[currentTab] ?: return
+        if (item.iconBox.width == 0) return
+        val rect = android.graphics.Rect(0, 0, item.iconBox.width, item.iconBox.height)
+        navBar.offsetDescendantRectToMyCoords(item.iconBox, rect)
+        val target = RectF(rect)
+        target.inset(-dp(9).toFloat(), -dp(1).toFloat())
+        navIndicator.moveTo(target, animate)
+    }
+
+    /** Swipe the mini player up to open it, sideways to skip. */
+    private fun installMiniGestures() {
+        val slop = ViewConfiguration.get(this).scaledTouchSlop
+        var downX = 0f
+        var downY = 0f
+        var dragging = false
+        miniPlayer.setOnTouchListener { view, event ->
+            val dx = event.rawX - downX
+            val dy = event.rawY - downY
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.rawX
+                    downY = event.rawY
+                    dragging = false
+                    false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!dragging && (kotlin.math.abs(dx) > slop || kotlin.math.abs(dy) > slop)) {
+                        dragging = true
+                        view.isPressed = false
+                        view.cancelLongPress()
+                    }
+                    if (dragging) {
+                        if (kotlin.math.abs(dx) > kotlin.math.abs(dy)) {
+                            view.translationX = dx * 0.5f
+                        } else {
+                            view.translationY = dy.coerceAtMost(0f) * 0.35f
+                        }
+                    }
+                    dragging
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val consumed = dragging
+                    if (consumed) {
+                        view.isPressed = false
+                        view.animate().translationX(0f).translationY(0f).setDuration(320)
+                            .setInterpolator(Motion.emphasized).start()
+                        if (event.actionMasked == MotionEvent.ACTION_UP) {
+                            val c = mediaController
+                            when {
+                                -dy > dp(40) && -dy > kotlin.math.abs(dx) -> openNowPlaying()
+                                dx < -dp(72) && c?.hasNextMediaItem() == true -> c.seekToNextMediaItem()
+                                dx > dp(72) && c?.hasPreviousMediaItem() == true -> c.seekToPreviousMediaItem()
+                            }
+                        }
+                    }
+                    dragging = false
+                    consumed
+                }
+                else -> false
+            }
+        }
+    }
+
+    private fun trackMiniProgress() {
+        miniProgressJob?.cancel()
+        miniProgressJob = lifecycleScope.launch {
+            while (isActive) {
+                val c = mediaController ?: break
+                val duration = c.duration
+                if (duration > 0L) miniGlow.progress = c.currentPosition.toFloat() / duration
+                if (!c.isPlaying) break
+                delay(500L)
+            }
+        }
+    }
+
+    /** Lets the current cover light up the mini player and the tab pill. */
+    private fun updateAccentFrom(url: String?) {
+        if (url == null || url == lastAccentUrl) return
+        lastAccentUrl = url
+        lifecycleScope.launch {
+            val request = coil.request.ImageRequest.Builder(this@MainActivity)
+                .data(url).size(96, 96).allowHardware(false).build()
+            val drawable = coil.Coil.imageLoader(this@MainActivity).execute(request).drawable
+            val bitmap = (drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap ?: return@launch
+            val seed = withContext(Dispatchers.Default) {
+                val palette = Palette.from(bitmap).maximumColorCount(12).generate()
+                palette.getLightVibrantColor(palette.getVibrantColor(palette.getDominantColor(Color.WHITE)))
+            }
+            if (url != lastAccentUrl) return@launch
+            accentAnimator?.cancel()
+            accentAnimator = ValueAnimator.ofArgb(miniGlow.accent, seed).apply {
+                duration = 600L
+                addUpdateListener {
+                    val colour = it.animatedValue as Int
+                    miniGlow.accent = colour
+                    navIndicator.color = ColorUtils.setAlphaComponent(colour, 0x42)
+                }
+                start()
+            }
         }
     }
 

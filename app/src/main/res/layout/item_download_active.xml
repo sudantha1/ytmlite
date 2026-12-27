@@ -73,6 +73,7 @@
 
         <ImageButton
             android:id="@+id/btnTaskToggle"
+            android:stateListAnimator="@animator/press_scale"
             android:layout_width="38dp"
             android:layout_height="38dp"
             android:background="?attr/selectableItemBackgroundBorderless"
@@ -84,6 +85,7 @@
 
         <ImageButton
             android:id="@+id/btnTaskCancel"
+            android:stateListAnimator="@animator/press_scale"
             android:layout_width="38dp"
             android:layout_height="38dp"
             android:background="?attr/selectableItemBackgroundBorderless"

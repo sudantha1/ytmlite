@@ -20,6 +20,7 @@
 
         <ImageButton
             android:id="@+id/btnSettingsBack"
+            android:stateListAnimator="@animator/press_scale"
             android:layout_width="42dp"
             android:layout_height="42dp"
             android:background="@drawable/bg_glass_circle"
@@ -356,6 +357,7 @@
 
                     <TextView
                         android:id="@+id/btnCachePreset50"
+                        android:stateListAnimator="@animator/press_scale"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:background="@drawable/bg_btn_ghost"
@@ -372,6 +374,7 @@
 
                     <TextView
                         android:id="@+id/btnCachePreset150"
+                        android:stateListAnimator="@animator/press_scale"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginStart="7dp"
@@ -389,6 +392,7 @@
 
                     <TextView
                         android:id="@+id/btnCachePreset300"
+                        android:stateListAnimator="@animator/press_scale"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginStart="7dp"
@@ -406,6 +410,7 @@
 
                     <TextView
                         android:id="@+id/btnCachePreset600"
+                        android:stateListAnimator="@animator/press_scale"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginStart="7dp"
@@ -457,6 +462,7 @@
 
                     <TextView
                         android:id="@+id/btnClearCache"
+                        android:stateListAnimator="@animator/press_scale"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:background="@drawable/bg_btn_outline"
