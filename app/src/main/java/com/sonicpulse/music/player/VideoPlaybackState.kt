@@ -77,6 +77,9 @@ object VideoPlaybackState {
      */
     fun attachTextureView(textureView: TextureView) {
         val prev = activeTextureViewRef?.get()
+        // The UI calls this on every state change. Re-binding the same view makes ExoPlayer build a
+        // new Surface and swap the decoder output again, which can stall a playing video.
+        if (prev === textureView && _surfaceAttached.value) return
         activeTextureViewRef = WeakReference(textureView)
         _surfaceAttached.value = true
         surfaceBinder?.invoke(textureView, if (prev != null && prev !== textureView) prev else null)

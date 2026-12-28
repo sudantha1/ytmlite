@@ -146,11 +146,13 @@ class PlaybackService : MediaSessionService() {
         // Keep startup latency low while requiring a few seconds of reserve before resuming from a stall.
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 15_000,
-                /* maxBufferMs = */ 45_000,
+                /* minBufferMs = */ 30_000,
+                /* maxBufferMs = */ 60_000,
                 /* bufferForPlaybackMs = */ 150,
-                /* bufferForPlaybackAfterRebufferMs = */ 2_000
+                /* bufferForPlaybackAfterRebufferMs = */ 1_000
             )
+            // Keep recently played media so short rewinds don't go back to the network.
+            .setBackBuffer(/* backBufferDurationMs = */ 15_000, /* retainBackBufferFromKeyframe = */ true)
             .build()
 
         val audioAttributes = AudioAttributes.Builder()
@@ -554,10 +556,10 @@ class PlaybackService : MediaSessionService() {
                 }
             } else if (VideoPlaybackState.surfaceAttached.value) {
                 val cp = runCatching { SonicPulseEngine.resolveVideoCounterpart(currentSong) }.getOrNull()
-                if (cp != null && AccountPrefs.videoQuality == VideoQuality.P360) {
-                    // 360p IOS_PRODUCER prewarm is tokenless & cipher-free — zero contention with audio!
+                if (cp != null) {
+                    // Resolve the selected quality ahead of time so tapping Video starts at once.
                     runCatching {
-                        SonicPulseEngine.streamResolver.resolveVideo(cp.videoId, VideoQuality.P360)
+                        SonicPulseEngine.streamResolver.resolveVideo(cp.videoId, AccountPrefs.videoQuality)
                     }
                 }
             }
