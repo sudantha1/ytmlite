@@ -40,8 +40,10 @@
 
         <activity
             android:name=".ui.NowPlayingActivity"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboardHidden"
             android:exported="false"
-            android:launchMode="singleTop" />
+            android:launchMode="singleTop"
+            android:supportsPictureInPicture="true" />
 
         <activity
             android:name=".ui.SettingsActivity"

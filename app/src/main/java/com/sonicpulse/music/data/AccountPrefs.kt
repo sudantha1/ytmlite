@@ -32,6 +32,7 @@ object AccountPrefs {
 
     // User-tunable playback settings (Settings sheet)
     private const val KEY_AUDIO_QUALITY = "stream_audio_quality"
+    private const val KEY_VIDEO_QUALITY = "stream_video_quality"
     private const val KEY_CACHE_MAX_BYTES = "audio_cache_max_bytes"
     private const val KEY_RESUME_PLAYBACK = "resume_last_track"
 
@@ -148,6 +149,11 @@ object AccountPrefs {
             return runCatching { AudioQuality.valueOf(raw) }.getOrDefault(AudioQuality.AUTO)
         }
         set(value) { prefs?.edit()?.putString(KEY_AUDIO_QUALITY, value.name)?.apply() }
+
+    /** Preferred video streaming quality for Player Video Mode. Defaults to 360p ([VideoQuality.P360]). */
+    var videoQuality: VideoQuality
+        get() = VideoQuality.fromName(prefs?.getString(KEY_VIDEO_QUALITY, VideoQuality.DEFAULT.name))
+        set(value) { prefs?.edit()?.putString(KEY_VIDEO_QUALITY, value.name)?.apply() }
 
     /** LRU budget for finished offline tracks. `0` disables the audio cache entirely. */
     var audioCacheMaxBytes: Long

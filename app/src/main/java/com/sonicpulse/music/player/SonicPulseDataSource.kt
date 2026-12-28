@@ -27,21 +27,21 @@ class HlsFallbackException(val stream: ResolvedAudioStream) : IOException("HLS f
  */
 class ActiveStreamPool {
     private val lock = Any()
-    private val entries = LinkedHashMap<String, SeekableMediaSource>(4, 0.75f, true)
+    private val entries = LinkedHashMap<String, SeekableMediaSource>(8, 0.75f, true)
 
-    fun getOrCreate(videoId: String, factory: () -> SeekableMediaSource): SeekableMediaSource {
+    fun getOrCreate(key: String, factory: () -> SeekableMediaSource): SeekableMediaSource {
         synchronized(lock) {
-            entries[videoId]?.let { existing ->
+            entries[key]?.let { existing ->
                 if (existing.streamFailure == null) return existing
-                entries.remove(videoId)
+                entries.remove(key)
                 runCatching { existing.close() }
             }
             val created = factory()
-            entries[videoId] = created
-            // Keep at most 2 active sources (current + preloaded next) to keep RAM ultra-low
-            while (entries.size > 2) {
+            entries[key] = created
+            // Keep up to 6 active sources (supports simultaneous video+audio MergingMediaSource + preload)
+            while (entries.size > 6) {
                 val oldestKey = entries.keys.first()
-                if (oldestKey == videoId) break
+                if (oldestKey == key) break
                 val oldest = entries.remove(oldestKey)
                 runCatching { oldest?.close() }
             }
@@ -51,7 +51,12 @@ class ActiveStreamPool {
 
     fun evict(videoId: String) {
         synchronized(lock) {
-            entries.remove(videoId)?.let { runCatching { it.close() } }
+            val matching = entries.keys.filter {
+                it == videoId || it.startsWith("vtrack:$videoId:") || it == "cache:$videoId" || it == "download:$videoId"
+            }
+            matching.forEach { k ->
+                entries.remove(k)?.let { runCatching { it.close() } }
+            }
         }
     }
 
@@ -340,5 +345,97 @@ private class BufferedAudioDataSource(
         bytes.copyInto(buffer, offset, position, position + count)
         position += count
         return count
+    }
+}
+
+/**
+ * Bounded-range DataSource for a pre-resolved [com.sonicpulse.music.data.DirectMediaTrack]
+ * (either muxed progressive 360p MP4, adaptive video fMP4/WebM, or paired adaptive audio).
+ * Uses [HttpRangeInputStream] so YouTube never throttles playback and seeking is instant via sidx/Cues.
+ */
+@OptIn(UnstableApi::class)
+class DirectTrackDataSource(
+    private val track: com.sonicpulse.music.data.DirectMediaTrack,
+    private val quality: com.sonicpulse.music.data.VideoQuality,
+    private val streamPool: ActiveStreamPool,
+    private val isVideoTrack: Boolean,
+) : BaseDataSource(/* isNetwork = */ true) {
+
+    private var delegate: DataSource? = null
+    private var openedUri: Uri = Uri.EMPTY
+
+    override fun open(dataSpec: DataSpec): Long {
+        openedUri = dataSpec.uri
+        val contentLen = track.contentLengthBytes ?: 0L
+        val poolKey = "vtrack:${track.videoId}:${track.itag}:${quality.name}"
+
+        if (contentLen > 0L) {
+            val chunkBytes = when {
+                !isVideoTrack -> 524_288
+                quality.maxHeight <= 360 -> 786_432
+                quality.maxHeight <= 720 -> 1_310_720
+                else -> 1_835_008
+            }
+            val ranged = streamPool.getOrCreate(poolKey) {
+                HttpRangeInputStream(
+                    httpClient = NetworkClient.directMediaHttpClient,
+                    url = track.url,
+                    requestHeaders = track.headers,
+                    mediaSize = contentLen,
+                    chunkSize = chunkBytes,
+                    prefetchAhead = true,
+                    targetRequestDurationMs = 8_000L,
+                    renewUrl = {
+                        val refreshed = runCatching {
+                            SonicPulseEngine.streamResolver.resolveVideo(
+                                videoId = track.videoId,
+                                quality = quality,
+                                forceRefresh = true
+                            )
+                        }.getOrNull()
+                        val replacement = when (refreshed) {
+                            is com.sonicpulse.music.data.ResolvedVideoStream.MuxedProgressive -> refreshed.track
+                            is com.sonicpulse.music.data.ResolvedVideoStream.AdaptiveMerged ->
+                                if (isVideoTrack) refreshed.videoTrack else refreshed.audioTrack
+                            else -> null
+                        }
+                        replacement?.let { it.url to it.headers }
+                    }
+                )
+            }
+            val wrapped = BufferedAudioDataSource(SeekableMediaDataSource(ranged, isNetwork = true))
+            delegate = wrapped
+            return wrapped.open(dataSpec)
+        }
+
+        val okSource = OkHttpDataSource.Factory(NetworkClient.directMediaHttpClient)
+            .setDefaultRequestProperties(track.headers)
+            .createDataSource()
+        delegate = okSource
+        val updated = dataSpec.buildUpon()
+            .setUri(Uri.parse(track.url))
+            .setHttpRequestHeaders(track.headers)
+            .build()
+        return okSource.open(updated)
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+        delegate?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
+
+    override fun getUri(): Uri = openedUri
+
+    override fun close() {
+        runCatching { delegate?.close() }
+        delegate = null
+    }
+
+    class Factory(
+        private val track: com.sonicpulse.music.data.DirectMediaTrack,
+        private val quality: com.sonicpulse.music.data.VideoQuality,
+        private val streamPool: ActiveStreamPool,
+        private val isVideoTrack: Boolean,
+    ) : DataSource.Factory {
+        override fun createDataSource(): DataSource =
+            DirectTrackDataSource(track, quality, streamPool, isVideoTrack)
     }
 }

@@ -97,6 +97,9 @@ class StreamResolver(
 ) {
     private val stateMutex = Mutex()
     private val resourceCache = LinkedHashMap<String, ResolvedAudioStream>()
+    private val videoResourceCache = LinkedHashMap<String, ResolvedVideoStream>()
+    private val liveVideoLookup = ConcurrentHashMap<String, ResolvedVideoStream>()
+    private val inFlightVideo = ConcurrentHashMap<String, Deferred<ResolvedVideoStream>>()
     private val failedProfiles = ConcurrentHashMap<String, MutableMap<String, Long>>()
 
     suspend fun resolve(
@@ -212,10 +215,94 @@ class StreamResolver(
     suspend fun clearAll() {
         stateMutex.withLock {
             resourceCache.clear()
+            videoResourceCache.clear()
         }
+        liveVideoLookup.clear()
         failedProfiles.clear()
         WebPoTokenHealth.reset()
         runCatching { tokenProvider?.invalidateAttestation() }
+    }
+
+    /**
+     * Lock-free instant lookup for [PlaybackService]'s MediaSourceFactory once [resolveVideo]
+     * has pre-warmed or prepared the active video stream.
+     */
+    fun peekResolvedVideo(videoId: String, quality: VideoQuality): ResolvedVideoStream? {
+        val nowMs = System.currentTimeMillis()
+        val key = "$videoId:${quality.name}"
+        return liveVideoLookup[key]?.takeIf { nowMs < it.expiresAtMs - CACHE_EXPIRY_SAFETY_WINDOW_MS }
+    }
+
+    fun evictVideo(videoId: String) {
+        liveVideoLookup.keys.removeAll { it.startsWith("$videoId:") }
+    }
+
+    /**
+     * Resolves a playable video stream at [quality] (defaulting to 360p).
+     * Deduplicates concurrent pre-warm and user-tap calls on the same (videoId, quality).
+     */
+    suspend fun resolveVideo(
+        videoId: String,
+        quality: VideoQuality = AccountPrefs.videoQuality,
+        forceRefresh: Boolean = false,
+    ): ResolvedVideoStream = withContext(Dispatchers.IO) {
+        val nowMs = System.currentTimeMillis()
+        val sessionGen = innerTube.sessionSnapshot().generation
+        val cacheKey = "$videoId:$sessionGen:${quality.name}"
+        val liveKey = "$videoId:${quality.name}"
+
+        if (!forceRefresh) {
+            liveVideoLookup[liveKey]?.let { fast ->
+                if (nowMs < fast.expiresAtMs - CACHE_EXPIRY_SAFETY_WINDOW_MS) {
+                    return@withContext fast
+                }
+            }
+            stateMutex.withLock {
+                videoResourceCache[cacheKey]?.let { cached ->
+                    if (nowMs < cached.expiresAtMs - CACHE_EXPIRY_SAFETY_WINDOW_MS) {
+                        liveVideoLookup[liveKey] = cached
+                        return@withContext cached
+                    }
+                    videoResourceCache.remove(cacheKey)
+                }
+            }
+        } else {
+            evictVideo(videoId)
+            stateMutex.withLock {
+                videoResourceCache.keys.removeAll { it.startsWith("$videoId:") }
+            }
+        }
+
+        // Coalesce with any already-running prewarm for the exact same (videoId, quality)
+        val existing = if (!forceRefresh) inFlightVideo[cacheKey] else null
+        if (existing != null && existing.isActive) {
+            runCatching { return@withContext existing.await() }
+        }
+
+        coroutineScope {
+            val job = async {
+                withTimeoutOrNull(VIDEO_RESOLVE_TIMEOUT_MS) {
+                    resolveVideoUncached(videoId, quality)
+                } ?: throw StreamResolveException(
+                    reason = StreamResolveException.Reason.NETWORK,
+                    message = "Timed out resolving video stream"
+                )
+            }
+            inFlightVideo[cacheKey] = job
+            try {
+                val resolved = job.await()
+                liveVideoLookup[liveKey] = resolved
+                stateMutex.withLock {
+                    while (videoResourceCache.size >= MAX_VIDEO_CACHE_ENTRIES) {
+                        videoResourceCache.remove(videoResourceCache.keys.first())
+                    }
+                    videoResourceCache[cacheKey] = resolved
+                }
+                resolved
+            } finally {
+                inFlightVideo.remove(cacheKey, job)
+            }
+        }
     }
 
     private suspend fun resolveUncached(
@@ -584,9 +671,309 @@ class StreamResolver(
         }
     }
 
+    private suspend fun resolveVideoUncached(
+        videoId: String,
+        quality: VideoQuality,
+    ): ResolvedVideoStream = coroutineScope {
+        // Fast primary client first (single HTTP call ~200 ms in 95% of cases)
+        tryExtractVideoFromClient(YouTubeClient.ANDROID_VR_NO_AUTH, videoId, quality)?.let {
+            return@coroutineScope it
+        }
+
+        // Hedged parallel wave across IOS (direct + HLS) and ANDROID_VR_1_65_10
+        val waveA = async { tryExtractVideoFromClient(YouTubeClient.ANDROID_VR_1_65_10, videoId, quality) }
+        val waveB = async { tryExtractVideoFromClient(YouTubeClient.IOS, videoId, quality) }
+        val firstWave = listOf(waveA, waveB)
+        val pending = firstWave.toMutableList()
+        while (pending.isNotEmpty()) {
+            val (done, value) = select {
+                pending.forEach { d -> d.onAwait { d to it } }
+            }
+            pending.remove(done)
+            if (value != null) {
+                pending.forEach { it.cancel() }
+                return@coroutineScope value
+            }
+        }
+
+        // Rescue clients
+        val rescueClients = listOf(
+            YouTubeClient.VISIONOS_0_1,
+            YouTubeClient.ANDROID,
+            YouTubeClient.VISIONOS,
+            YouTubeClient.TVHTML5_SIMPLY_EMBEDDED_PLAYER,
+        )
+        for (client in rescueClients) {
+            currentCoroutineContext().ensureActive()
+            tryExtractVideoFromClient(client, videoId, quality)?.let { return@coroutineScope it }
+        }
+
+        throw StreamResolveException(
+            reason = StreamResolveException.Reason.NO_PLAYABLE_STREAM,
+            message = "No playable video stream found for $videoId"
+        )
+    }
+
+    private suspend fun tryExtractVideoFromClient(
+        client: YouTubeClient,
+        videoId: String,
+        quality: VideoQuality,
+    ): ResolvedVideoStream? {
+        return try {
+            val responseText = withTimeoutOrNull(CLIENT_VIDEO_ATTEMPT_TIMEOUT_MS) {
+                innerTube.player(client, videoId, setLogin = client.loginSupported && AccountPrefs.isLoggedIn())
+                    .bodyAsTextLimited(4 * 1024 * 1024)
+            } ?: return null
+
+            val root = NetworkClient.sharedJson.parseToJsonElement(responseText).jsonObject
+            val status = (root["playabilityStatus"] as? JsonObject)
+                ?.get("status")
+                ?.let { (it as? JsonPrimitive)?.contentOrNull }
+            if (status != null && status != "OK") return null
+
+            val streamingData = root["streamingData"] as? JsonObject ?: return null
+            val expiresInSec = (streamingData["expiresInSeconds"] as? JsonPrimitive)
+                ?.contentOrNull?.toLongOrNull() ?: 21_600L
+            val expiresAtMs = System.currentTimeMillis() + (expiresInSec * 1000L).coerceIn(60_000L, 5 * 3_600_000L)
+            val durationSec = (root["videoDetails"] as? JsonObject)
+                ?.get("lengthSeconds")
+                ?.let { (it as? JsonPrimitive)?.contentOrNull?.toLongOrNull() }
+            val headers = mapOf("User-Agent" to client.userAgent)
+
+            val muxedArray = streamingData["formats"] as? kotlinx.serialization.json.JsonArray
+            val adaptiveArray = streamingData["adaptiveFormats"] as? kotlinx.serialization.json.JsonArray
+
+            val muxedTracks = parseDirectTracks(
+                array = muxedArray,
+                videoId = videoId,
+                headers = headers,
+                durationSec = durationSec,
+                clientName = client.clientName,
+                wantVideo = true
+            )
+            val adaptiveVideo = parseDirectTracks(
+                array = adaptiveArray,
+                videoId = videoId,
+                headers = headers,
+                durationSec = durationSec,
+                clientName = client.clientName,
+                wantVideo = true
+            )
+            val adaptiveAudio = parseDirectTracks(
+                array = adaptiveArray,
+                videoId = videoId,
+                headers = headers,
+                durationSec = durationSec,
+                clientName = client.clientName,
+                wantVideo = false
+            )
+
+            // 1. Instant 360p Fast-Path: Muxed Progressive MP4 (itag 18 = H.264 360p + AAC in 1 connection)
+            if (quality == VideoQuality.P360) {
+                val muxed360 = muxedTracks.firstOrNull {
+                    it.itag == 18 || (it.nominalHeight in 300..400 && codecRank(it.mimeType) == 0)
+                }
+                if (muxed360 != null) {
+                    Log.d(TAG, "Resolved instant 360p muxed video for $videoId via ${client.clientName} (itag=${muxed360.itag})")
+                    return ResolvedVideoStream.MuxedProgressive(
+                        videoId = videoId,
+                        requestedQuality = quality,
+                        track = muxed360,
+                        actualHeight = muxed360.nominalHeight.takeIf { it > 0 } ?: 360,
+                        width = muxed360.width.takeIf { it > 0 } ?: 640,
+                        durationSeconds = durationSec,
+                        expiresAtMs = expiresAtMs,
+                        clientName = client.clientName,
+                    )
+                }
+            }
+
+            // 2. Adaptive Merged Video + Audio (supports 144p, 240p, 360p, 480p, 720p, 1080p)
+            if (adaptiveVideo.isNotEmpty() && adaptiveAudio.isNotEmpty()) {
+                val target = quality.maxHeight
+                val fitting = adaptiveVideo.filter { it.nominalHeight in 1..target }
+                val chosenVideo = if (fitting.isNotEmpty()) {
+                    fitting.minWithOrNull(
+                        compareByDescending<DirectMediaTrack> { it.nominalHeight }
+                            .thenBy { codecRank(it.mimeType) }
+                            .thenByDescending { it.bitrate }
+                    )
+                } else {
+                    adaptiveVideo.minWithOrNull(
+                        compareBy<DirectMediaTrack> { if (it.nominalHeight > 0) it.nominalHeight else Int.MAX_VALUE }
+                            .thenBy { codecRank(it.mimeType) }
+                    )
+                }
+
+                val chosenAudio = adaptiveAudio.minWithOrNull(
+                    compareBy<DirectMediaTrack>(
+                        {
+                            when (it.itag) {
+                                140 -> 0 // ~128 kbps AAC MP4 (rock-solid A/V sync & universal hardware decode)
+                                251 -> 1 // ~160 kbps Opus WebM
+                                250 -> 2 // ~70 kbps Opus
+                                139 -> 3 // ~48 kbps AAC
+                                else -> 4
+                            }
+                        },
+                        { -it.bitrate }
+                    )
+                )
+
+                if (chosenVideo != null && chosenAudio != null) {
+                    Log.d(
+                        TAG,
+                        "Resolved adaptive video for $videoId via ${client.clientName}: ${chosenVideo.nominalHeight}p (itag=${chosenVideo.itag}) + audio itag=${chosenAudio.itag}"
+                    )
+                    return ResolvedVideoStream.AdaptiveMerged(
+                        videoId = videoId,
+                        requestedQuality = quality,
+                        videoTrack = chosenVideo,
+                        audioTrack = chosenAudio,
+                        actualHeight = chosenVideo.nominalHeight.takeIf { it > 0 } ?: target,
+                        width = chosenVideo.width.takeIf { it > 0 } ?: quality.maxWidth,
+                        durationSeconds = durationSec,
+                        expiresAtMs = expiresAtMs,
+                        clientName = client.clientName,
+                    )
+                }
+            }
+
+            // 3. Muxed fallback if adaptive wasn't available
+            if (muxedTracks.isNotEmpty()) {
+                val chosenMuxed = muxedTracks
+                    .filter { it.nominalHeight <= quality.maxHeight }
+                    .maxByOrNull { it.nominalHeight }
+                    ?: muxedTracks.minByOrNull { it.nominalHeight }
+                if (chosenMuxed != null) {
+                    return ResolvedVideoStream.MuxedProgressive(
+                        videoId = videoId,
+                        requestedQuality = quality,
+                        track = chosenMuxed,
+                        actualHeight = chosenMuxed.nominalHeight.takeIf { it > 0 } ?: 360,
+                        width = chosenMuxed.width.takeIf { it > 0 } ?: 640,
+                        durationSeconds = durationSec,
+                        expiresAtMs = expiresAtMs,
+                        clientName = client.clientName,
+                    )
+                }
+            }
+
+            // 4. Multi-variant HLS fallback (.m3u8) constrained by quality maxHeight
+            val hlsUrl = (streamingData["hlsManifestUrl"] as? JsonPrimitive)?.contentOrNull
+                ?.takeIf { it.startsWith("https://") }
+            if (hlsUrl != null) {
+                Log.d(TAG, "Resolved HLS video fallback for $videoId via ${client.clientName} (cap=${quality.maxHeight}p)")
+                return ResolvedVideoStream.Hls(
+                    videoId = videoId,
+                    requestedQuality = quality,
+                    hlsUrl = hlsUrl,
+                    headers = headers,
+                    maxHeight = quality.maxHeight,
+                    maxWidth = quality.maxWidth,
+                    durationSeconds = durationSec,
+                    expiresAtMs = expiresAtMs,
+                    clientName = client.clientName,
+                )
+            }
+
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Video extract (${client.clientName}) failed for $videoId: ${e.message}")
+            null
+        }
+    }
+
+    private fun parseDirectTracks(
+        array: kotlinx.serialization.json.JsonArray?,
+        videoId: String,
+        headers: Map<String, String>,
+        durationSec: Long?,
+        clientName: String,
+        wantVideo: Boolean,
+    ): List<DirectMediaTrack> {
+        if (array == null) return emptyList()
+        return array.mapNotNull { el ->
+            val obj = el as? JsonObject ?: return@mapNotNull null
+            val url = (obj["url"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.startsWith("https://") }
+                ?: return@mapNotNull null
+            val rawMime = (obj["mimeType"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val isVideo = rawMime.startsWith("video/", ignoreCase = true)
+            val isAudio = rawMime.startsWith("audio/", ignoreCase = true)
+            if (wantVideo != isVideo && (wantVideo || !isAudio)) return@mapNotNull null
+
+            val itag = (obj["itag"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0
+            val bitrate = (obj["averageBitrate"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+                ?: (obj["bitrate"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+                ?: 0
+            val clen = (obj["contentLength"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()
+                ?: CLEN_REGEX.find(url)?.groupValues?.getOrNull(1)?.toLongOrNull()
+            val w = (obj["width"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0
+            val h = (obj["height"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0
+            val qLabel = (obj["qualityLabel"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val nominal = if (wantVideo) parseNominalHeight(qLabel, w, h, itag) else 0
+
+            DirectMediaTrack(
+                videoId = videoId,
+                url = url,
+                headers = headers,
+                contentLengthBytes = clen,
+                itag = itag,
+                mimeType = rawMime,
+                bitrate = bitrate,
+                width = w,
+                height = h,
+                nominalHeight = nominal,
+                durationSeconds = durationSec,
+                clientName = clientName,
+            )
+        }
+    }
+
+    private fun parseNominalHeight(qualityLabel: String, width: Int, height: Int, itag: Int): Int {
+        QUALITY_LABEL_REGEX.find(qualityLabel)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let {
+            if (it in 120..4320) return it
+        }
+        when (itag) {
+            160, 278, 394 -> return 144
+            133, 242, 395 -> return 240
+            18, 134, 243, 396 -> return 360
+            135, 244, 397 -> return 480
+            22, 136, 247, 298, 302, 398 -> return 720
+            137, 248, 299, 303, 399 -> return 1080
+        }
+        if (width > 0 && height > 0) {
+            val longEdge = maxOf(width, height)
+            return when {
+                longEdge >= 1800 -> 1080
+                longEdge >= 1180 -> 720
+                longEdge >= 780 -> 480
+                longEdge >= 560 -> 360
+                longEdge >= 380 -> 240
+                else -> 144
+            }
+        }
+        return height
+    }
+
+    /** Hardware decoder preference: 0 = H.264 AVC (fastest), 1 = VP9, 2 = other/AV1. */
+    private fun codecRank(rawMimeType: String): Int {
+        val lower = rawMimeType.lowercase()
+        return when {
+            "avc1" in lower || "h264" in lower -> 0
+            "vp9" in lower || "vp09" in lower -> 1
+            "av01" in lower -> 3
+            else -> 2
+        }
+    }
+
     companion object {
         private const val TAG = "StreamResolver"
         private const val RESOLVE_TIMEOUT_MS = 35_000L
+        private const val VIDEO_RESOLVE_TIMEOUT_MS = 22_000L
+        private const val CLIENT_VIDEO_ATTEMPT_TIMEOUT_MS = 7_500L
         private const val DIRECT_AUDIO_TIMEOUT_MS = 2_500L
         private const val PREFERRED_CLIENT_TIMEOUT_MS = 18_000L
         private const val TOKENLESS_AUDIO_TIMEOUT_MS = 8_000L
@@ -594,6 +981,9 @@ class StreamResolver(
         private const val FALLBACK_RESOURCE_TTL_MS = 5 * 60_000L
         private const val CACHE_EXPIRY_SAFETY_WINDOW_MS = 15_000L
         private const val MAX_CACHE_ENTRIES = 32
+        private const val MAX_VIDEO_CACHE_ENTRIES = 24
         private val CUTOFF_PROFILES = setOf("VISIONOS_0_1__nopo", "VISIONOS_SABR__nopo")
+        private val QUALITY_LABEL_REGEX = Regex("""^(\d{3,4})p""")
+        private val CLEN_REGEX = Regex("""[?&]clen=(\d+)""")
     }
 }

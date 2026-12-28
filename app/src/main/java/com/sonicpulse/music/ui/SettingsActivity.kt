@@ -23,6 +23,7 @@ import com.metrolist.innertubex.extraction.AudioQuality
 import com.sonicpulse.music.BuildConfig
 import com.sonicpulse.music.R
 import com.sonicpulse.music.data.AccountPrefs
+import com.sonicpulse.music.data.VideoQuality
 import com.sonicpulse.music.player.DirectAudioCache
 import com.sonicpulse.music.player.PlaybackService
 import com.sonicpulse.music.player.PlaybackStateStore
@@ -32,9 +33,9 @@ import kotlinx.coroutines.withContext
 import java.util.Locale
 
 /**
- * Home-screen Settings: stream quality, offline cache budget (live LRU trim + usage) and the
- * resume-after-force-stop switch. Quality/cache changes are pushed to the running
- * [PlaybackService] so the current track picks them up without a restart.
+ * Home-screen Settings: stream quality, video streaming quality (360p default), offline cache budget
+ * (live LRU trim + usage) and the resume-after-force-stop switch. Quality/cache changes are pushed to
+ * the running [PlaybackService] so the current track picks them up without a restart.
  */
 class SettingsActivity : AppCompatActivity() {
 
@@ -61,6 +62,31 @@ class SettingsActivity : AppCompatActivity() {
         AudioQuality.LOW,
         AudioQuality.HIGH,
         AudioQuality.MP4
+    )
+
+    private val videoQualityRows by lazy {
+        listOf(
+            findViewById<LinearLayout>(R.id.optVideo144) to
+                findViewById<ImageView>(R.id.ivVideo144Check),
+            findViewById<LinearLayout>(R.id.optVideo240) to
+                findViewById<ImageView>(R.id.ivVideo240Check),
+            findViewById<LinearLayout>(R.id.optVideo360) to
+                findViewById<ImageView>(R.id.ivVideo360Check),
+            findViewById<LinearLayout>(R.id.optVideo480) to
+                findViewById<ImageView>(R.id.ivVideo480Check),
+            findViewById<LinearLayout>(R.id.optVideo720) to
+                findViewById<ImageView>(R.id.ivVideo720Check),
+            findViewById<LinearLayout>(R.id.optVideo1080) to
+                findViewById<ImageView>(R.id.ivVideo1080Check)
+        )
+    }
+    private val videoQualityValues = listOf(
+        VideoQuality.P144,
+        VideoQuality.P240,
+        VideoQuality.P360,
+        VideoQuality.P480,
+        VideoQuality.P720,
+        VideoQuality.P1080
     )
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -93,12 +119,14 @@ class SettingsActivity : AppCompatActivity() {
             "SonicPulse v${BuildConfig.VERSION_NAME} · preferences stay on this device"
 
         setupQualityOptions()
+        setupVideoQualityOptions()
         setupCacheControls()
         setupResumeRow()
     }
 
     override fun onResume() {
         super.onResume()
+        renderVideoQuality(AccountPrefs.videoQuality)
         refreshCacheUsage()
     }
 
@@ -147,6 +175,36 @@ class SettingsActivity : AppCompatActivity() {
         AudioQuality.LOW -> "Data saver"
         AudioQuality.HIGH -> "High"
         AudioQuality.MP4 -> "MP4 / AAC"
+    }
+
+    // ---- VIDEO STREAMING QUALITY ----
+
+    private fun setupVideoQualityOptions() {
+        videoQualityRows.forEachIndexed { index, (row, _) ->
+            row.setOnClickListener {
+                val quality = videoQualityValues[index]
+                if (AccountPrefs.videoQuality == quality) return@setOnClickListener
+                AccountPrefs.videoQuality = quality
+                renderVideoQuality(quality)
+                pushSettingsToPlayer()
+                Toast.makeText(
+                    this,
+                    "Video quality: ${quality.badge}",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+        renderVideoQuality(AccountPrefs.videoQuality)
+    }
+
+    private fun renderVideoQuality(selected: VideoQuality) {
+        videoQualityRows.forEachIndexed { index, (row, check) ->
+            val isSelected = videoQualityValues[index] == selected
+            row.setBackgroundResource(
+                if (isSelected) R.drawable.bg_settings_option_selected else R.drawable.bg_settings_option
+            )
+            check.visibility = if (isSelected) View.VISIBLE else View.INVISIBLE
+        }
     }
 
     // ---- CACHE BUDGET ----

@@ -206,12 +206,15 @@ fun SongItem.toPersistedMediaItem(): MediaItem {
 
 fun MediaItem.toSongItem(): SongItem {
     val md = mediaMetadata
+    val durSec = md.extras?.getLong("originDurationSec", 0L)?.takeIf { it > 0L }
+        ?: md.extras?.getLong("durationSec", 0L)
+        ?: 0L
     return SongItem(
         videoId = SongItem.extractVideoId(mediaId),
         title = md.title?.toString().orEmpty(),
         artist = md.artist?.toString().orEmpty().ifBlank { "YouTube Music" },
         url = SongItem.normalizeUrl(mediaId),
         thumbnailUrl = md.artworkUri?.toString(),
-        durationSec = md.extras?.getLong("durationSec", 0L) ?: 0L
+        durationSec = durSec
     )
 }

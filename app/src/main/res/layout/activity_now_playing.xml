@@ -1,13 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Now-playing screen, laid out to match the reference: an art-tinted background, a header with the
-  collapse control and a centred capsule, the cover, title/artist with two round actions, a seek bar
-  whose played half is a thicker capsule than the remainder, a wide play/pause capsule carrying the
-  word "Play"/"Pause", and a bottom row of six unlabelled round toggles.
+  Now-playing screen supporting seamless Song (rounded square artwork) <-> Video (edge-to-edge
+  widescreen TextureView with PiP, Fullscreen, and live quality badge) switching, plus a single-line
+  live synced lyric strip below the media stage.
 
-  Colour policy: everything that is drawn in the reference's pale mint is @color/player_pill here and
-  is tinted at runtime from the current artwork (NowPlayingActivity.applyAmbientPalette). The static
-  white in themes.xml is only the fallback before artwork arrives.
+  Colour policy: everything drawn in the reference's pale accent is @color/player_pill here and is
+  tinted at runtime from the current artwork (NowPlayingActivity.applyAmbientGlassGradient).
 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
@@ -16,18 +14,18 @@
     android:layout_height="match_parent"
     android:background="@color/bg_dark"
     android:orientation="vertical"
-    android:paddingHorizontal="20dp"
     android:paddingTop="10dp"
     android:paddingBottom="16dp">
 
     <!--
-      Header. A frame, not a row: with a row the centred capsule is only centred in the space left
-      between the chevron and whatever sits on the right, so it drifts right as soon as the sleep chip
-      disappears. Overlapping three anchored children keeps the capsule on the true screen centre.
+      Header. A frame, not a row: overlapping three anchored children keeps the Song/Video segmented
+      toggle capsule on the true screen centre regardless of whether the sleep badge is visible.
     -->
     <FrameLayout
+        android:id="@+id/playerTopHeader"
         android:layout_width="match_parent"
-        android:layout_height="46dp">
+        android:layout_height="46dp"
+        android:paddingHorizontal="20dp">
 
         <ImageButton
             android:id="@+id/btnCollapse"
@@ -40,23 +38,75 @@
             android:src="@drawable/ic_chevron_down"
             app:tint="@color/text_primary" />
 
+        <!-- Connected 2-segment Song (Headphones) | Video (Screen Play) pill switch -->
+        <LinearLayout
+            android:id="@+id/modeToggleGroup"
+            android:layout_width="wrap_content"
+            android:layout_height="42dp"
+            android:layout_gravity="center"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <FrameLayout
+                android:id="@+id/btnModeSong"
+                android:layout_width="52dp"
+                android:layout_height="40dp"
+                android:clickable="true"
+                android:contentDescription="Music only"
+                android:focusable="true">
+
+                <ImageView
+                    android:id="@+id/ivModeSong"
+                    android:layout_width="21dp"
+                    android:layout_height="21dp"
+                    android:layout_gravity="center"
+                    android:contentDescription="@null"
+                    android:src="@drawable/ic_headphones"
+                    app:tint="@color/text_primary" />
+            </FrameLayout>
+
+            <FrameLayout
+                android:id="@+id/btnModeVideo"
+                android:layout_width="52dp"
+                android:layout_height="40dp"
+                android:layout_marginStart="3dp"
+                android:clickable="true"
+                android:contentDescription="Music video"
+                android:focusable="true">
+
+                <ImageView
+                    android:id="@+id/ivModeVideo"
+                    android:layout_width="21dp"
+                    android:layout_height="21dp"
+                    android:layout_gravity="center"
+                    android:contentDescription="@null"
+                    android:src="@drawable/ic_music_video"
+                    app:tint="@color/text_primary" />
+
+                <ProgressBar
+                    android:id="@+id/pbModeVideoLoading"
+                    android:layout_width="17dp"
+                    android:layout_height="17dp"
+                    android:layout_gravity="center"
+                    android:indeterminate="true"
+                    android:visibility="gone" />
+            </FrameLayout>
+        </LinearLayout>
+
+        <!-- Retained hidden context view for metadata compatibility -->
         <TextView
             android:id="@+id/tvNowContext"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_gravity="center"
-            android:background="@drawable/bg_player_header_pill"
-            android:gravity="center"
-            android:letterSpacing="0.02"
-            android:maxLines="1"
             android:ellipsize="end"
+            android:maxLines="1"
             android:maxWidth="200dp"
-            android:paddingHorizontal="18dp"
-            android:paddingVertical="8dp"
             android:text="Now playing"
             android:textColor="@color/text_primary"
             android:textSize="13sp"
-            android:textStyle="bold" />
+            android:textStyle="bold"
+            android:visibility="gone" />
 
         <TextView
             android:id="@+id/tvSleepBadge"
@@ -74,22 +124,107 @@
             android:visibility="gone" />
     </FrameLayout>
 
-    <!-- Cover art. -->
+    <!-- Media stage: inset rounded cover art in Song mode, edge-to-edge video frame in Video mode. -->
     <FrameLayout
+        android:id="@+id/mediaStage"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_weight="1"
-        android:paddingVertical="10dp">
+        android:layout_weight="1">
 
-        <ImageView
-            android:id="@+id/ivNowArtwork"
+        <FrameLayout
+            android:id="@+id/artworkContainer"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
+            android:paddingHorizontal="24dp"
+            android:paddingVertical="10dp">
+
+            <ImageView
+                android:id="@+id/ivNowArtwork"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:layout_gravity="center"
+                android:contentDescription="Album artwork"
+                android:elevation="8dp"
+                android:scaleType="centerCrop" />
+        </FrameLayout>
+
+        <FrameLayout
+            android:id="@+id/videoContainer"
+            android:layout_width="match_parent"
+            android:layout_height="220dp"
             android:layout_gravity="center"
-            android:layout_marginHorizontal="4dp"
-            android:contentDescription="Album artwork"
-            android:elevation="8dp"
-            android:scaleType="centerCrop" />
+            android:background="#FF000000"
+            android:visibility="gone">
+
+            <TextureView
+                android:id="@+id/tvVideoSurface"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:layout_gravity="center" />
+
+            <ImageView
+                android:id="@+id/ivVideoPoster"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:contentDescription="@null"
+                android:scaleType="centerCrop" />
+
+            <FrameLayout
+                android:id="@+id/videoOverlayControls"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent">
+
+                <TextView
+                    android:id="@+id/tvVideoQualityChip"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="bottom|start"
+                    android:layout_marginStart="12dp"
+                    android:layout_marginBottom="10dp"
+                    android:clickable="true"
+                    android:contentDescription="Video quality"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:letterSpacing="0.02"
+                    android:paddingHorizontal="11dp"
+                    android:paddingVertical="6dp"
+                    android:text="360p"
+                    android:textColor="#FFFFFFFF"
+                    android:textSize="11.5sp"
+                    android:textStyle="bold" />
+
+                <LinearLayout
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="bottom|end"
+                    android:layout_marginEnd="12dp"
+                    android:layout_marginBottom="10dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <ImageButton
+                        android:id="@+id/btnVideoPip"
+                        android:layout_width="38dp"
+                        android:layout_height="38dp"
+                        android:contentDescription="Picture in Picture"
+                        android:padding="9dp"
+                        android:scaleType="fitCenter"
+                        android:src="@drawable/ic_pip"
+                        app:tint="#FFFFFFFF" />
+
+                    <ImageButton
+                        android:id="@+id/btnVideoFullscreen"
+                        android:layout_width="38dp"
+                        android:layout_height="38dp"
+                        android:layout_marginStart="8dp"
+                        android:contentDescription="Fullscreen"
+                        android:padding="9dp"
+                        android:scaleType="fitCenter"
+                        android:src="@drawable/ic_fullscreen"
+                        app:tint="#FFFFFFFF" />
+                </LinearLayout>
+            </FrameLayout>
+        </FrameLayout>
 
         <ProgressBar
             android:id="@+id/pbNowBuffering"
@@ -100,288 +235,314 @@
             android:visibility="gone" />
     </FrameLayout>
 
-    <!-- Title, artist, share, favorite. -->
+    <!-- Bottom chrome container (padded 20dp horizontally; hidden cleanly during PiP or Fullscreen) -->
     <LinearLayout
+        android:id="@+id/playerBottomChrome"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingBottom="10dp">
+        android:orientation="vertical"
+        android:paddingHorizontal="20dp">
 
-        <LinearLayout
-            android:layout_width="0dp"
+        <!-- Single-line live synced lyric strip matching reference screenshots -->
+        <TextView
+            android:id="@+id/tvLiveLyricLine"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginEnd="10dp"
-            android:layout_weight="1"
-            android:orientation="vertical">
+            android:clickable="true"
+            android:ellipsize="end"
+            android:focusable="true"
+            android:gravity="center"
+            android:letterSpacing="0.01"
+            android:maxLines="2"
+            android:minHeight="28dp"
+            android:paddingHorizontal="10dp"
+            android:paddingTop="4dp"
+            android:paddingBottom="12dp"
+            android:textColor="@color/player_pill"
+            android:textSize="16.5sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
 
-            <TextView
-                android:id="@+id/tvNowTitle"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:ellipsize="marquee"
-                android:marqueeRepeatLimit="marquee_forever"
-                android:scrollHorizontally="true"
-                android:singleLine="true"
-                android:letterSpacing="-0.01"
-                android:textColor="@color/text_primary"
-                android:textSize="25sp"
-                android:textStyle="bold" />
+        <!-- Title, artist, share, favorite. -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingBottom="10dp">
 
-            <TextView
-                android:id="@+id/tvNowArtist"
-                android:layout_width="match_parent"
+            <LinearLayout
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
-                android:ellipsize="marquee"
-                android:marqueeRepeatLimit="marquee_forever"
-                android:scrollHorizontally="true"
-                android:singleLine="true"
-                android:textColor="@color/text_secondary"
-                android:textSize="15sp" />
+                android:layout_marginEnd="10dp"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:id="@+id/tvNowTitle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="marquee"
+                    android:letterSpacing="-0.01"
+                    android:marqueeRepeatLimit="marquee_forever"
+                    android:scrollHorizontally="true"
+                    android:singleLine="true"
+                    android:textColor="@color/text_primary"
+                    android:textSize="25sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvNowArtist"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:ellipsize="marquee"
+                    android:marqueeRepeatLimit="marquee_forever"
+                    android:scrollHorizontally="true"
+                    android:singleLine="true"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="15sp" />
+            </LinearLayout>
+
+            <ImageButton
+                android:id="@+id/btnShare"
+                android:layout_width="48dp"
+                android:layout_height="42dp"
+                android:layout_marginEnd="5dp"
+                android:background="@drawable/bg_player_tile"
+                android:contentDescription="Share"
+                android:padding="12dp"
+                android:src="@drawable/ic_share"
+                app:tint="@color/text_primary" />
+
+            <ImageButton
+                android:id="@+id/btnNowFavorite"
+                android:layout_width="48dp"
+                android:layout_height="42dp"
+                android:background="@drawable/bg_player_tile"
+                android:contentDescription="Favorite"
+                android:padding="11dp"
+                android:src="@drawable/ic_heart_outline" />
         </LinearLayout>
 
-        <ImageButton
-            android:id="@+id/btnShare"
-            android:layout_width="48dp"
-            android:layout_height="42dp"
-            android:layout_marginEnd="5dp"
-            android:background="@drawable/bg_player_tile"
-            android:contentDescription="Share"
-            android:padding="12dp"
-            android:src="@drawable/ic_share"
-            app:tint="@color/text_primary" />
-
-        <ImageButton
-            android:id="@+id/btnNowFavorite"
-            android:layout_width="48dp"
-            android:layout_height="42dp"
-            android:background="@drawable/bg_player_tile"
-            android:contentDescription="Favorite"
-            android:padding="11dp"
-            android:src="@drawable/ic_heart_outline" />
-    </LinearLayout>
-
-    <!-- Seek bar. The reference leaves a small dot at the end of the remaining track; the same dot
-         is drawn here so the bar reads as a capsule with an endpoint rather than a bare line. -->
-    <FrameLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content">
-
-        <SeekBar
-            android:id="@+id/nowSeekBar"
+        <!-- Seek bar -->
+        <FrameLayout
             android:layout_width="match_parent"
-            android:layout_height="30dp"
-            android:layout_gravity="center_vertical"
-            android:maxHeight="10dp"
-            android:minHeight="10dp"
-            android:paddingStart="8dp"
-            android:paddingEnd="16dp"
-            android:progressDrawable="@drawable/seekbar_player"
-            android:splitTrack="false"
-            android:thumb="@drawable/thumb_player" />
+            android:layout_height="wrap_content">
 
-        <View
-            android:layout_width="5dp"
-            android:layout_height="5dp"
-            android:layout_gravity="center_vertical|end"
-            android:layout_marginEnd="5dp"
-            android:background="@drawable/bg_player_dot" />
-    </FrameLayout>
+            <SeekBar
+                android:id="@+id/nowSeekBar"
+                android:layout_width="match_parent"
+                android:layout_height="30dp"
+                android:layout_gravity="center_vertical"
+                android:maxHeight="10dp"
+                android:minHeight="10dp"
+                android:paddingStart="8dp"
+                android:paddingEnd="16dp"
+                android:progressDrawable="@drawable/seekbar_player"
+                android:splitTrack="false"
+                android:thumb="@drawable/thumb_player" />
 
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginBottom="14dp"
-        android:orientation="horizontal"
-        android:paddingHorizontal="6dp">
-
-        <TextView
-            android:id="@+id/tvNowCurrentTime"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="0:00"
-            android:textColor="@color/text_secondary"
-            android:textSize="12sp" />
-
-        <TextView
-            android:id="@+id/tvNowTotalTime"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="0:00"
-            android:textColor="@color/text_secondary"
-            android:textSize="12sp" />
-    </LinearLayout>
-
-    <!-- Transport: round prev, wide capsule with the word on it, round next. -->
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginBottom="18dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal">
-
-        <ImageButton
-            android:id="@+id/btnNowPrev"
-            android:layout_width="58dp"
-            android:layout_height="58dp"
-            android:background="@drawable/bg_player_circle"
-            android:contentDescription="Previous"
-            android:padding="16dp"
-            android:scaleType="centerInside"
-            android:src="@drawable/ic_prev"
-            app:tint="@color/text_primary" />
+            <View
+                android:layout_width="5dp"
+                android:layout_height="5dp"
+                android:layout_gravity="center_vertical|end"
+                android:layout_marginEnd="5dp"
+                android:background="@drawable/bg_player_dot" />
+        </FrameLayout>
 
         <LinearLayout
-            android:id="@+id/btnNowPlayPause"
-            android:layout_width="0dp"
-            android:layout_height="62dp"
-            android:layout_marginHorizontal="14dp"
-            android:layout_weight="1"
-            android:background="@drawable/bg_player_pill"
-            android:elevation="6dp"
-            android:gravity="center"
-            android:orientation="horizontal">
-
-            <ImageView
-                android:id="@+id/ivNowPlayPause"
-                android:layout_width="22dp"
-                android:layout_height="22dp"
-                android:contentDescription="Play or pause"
-                android:src="@drawable/ic_pause"
-                app:tint="@color/player_pill_text" />
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="14dp"
+            android:orientation="horizontal"
+            android:paddingHorizontal="6dp">
 
             <TextView
-                android:id="@+id/tvNowPlayPauseLabel"
+                android:id="@+id/tvNowCurrentTime"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="0:00"
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/tvNowTotalTime"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="12dp"
-                android:text="Pause"
-                android:textColor="@color/player_pill_text"
-                android:textSize="18sp"
-                android:textStyle="bold" />
+                android:text="0:00"
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp" />
         </LinearLayout>
 
-        <ImageButton
-            android:id="@+id/btnNowNext"
-            android:layout_width="58dp"
-            android:layout_height="58dp"
-            android:background="@drawable/bg_player_circle"
-            android:contentDescription="Next"
-            android:padding="16dp"
-            android:scaleType="centerInside"
-            android:src="@drawable/ic_next"
-            app:tint="@color/text_primary" />
+        <!-- Transport: round prev, wide capsule with the word on it, round next. -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="18dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <ImageButton
+                android:id="@+id/btnNowPrev"
+                android:layout_width="58dp"
+                android:layout_height="58dp"
+                android:background="@drawable/bg_player_circle"
+                android:contentDescription="Previous"
+                android:padding="16dp"
+                android:scaleType="centerInside"
+                android:src="@drawable/ic_prev"
+                app:tint="@color/text_primary" />
+
+            <LinearLayout
+                android:id="@+id/btnNowPlayPause"
+                android:layout_width="0dp"
+                android:layout_height="62dp"
+                android:layout_marginHorizontal="14dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_player_pill"
+                android:elevation="6dp"
+                android:gravity="center"
+                android:orientation="horizontal">
+
+                <ImageView
+                    android:id="@+id/ivNowPlayPause"
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:contentDescription="Play or pause"
+                    android:src="@drawable/ic_pause"
+                    app:tint="@color/player_pill_text" />
+
+                <TextView
+                    android:id="@+id/tvNowPlayPauseLabel"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:text="Pause"
+                    android:textColor="@color/player_pill_text"
+                    android:textSize="18sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <ImageButton
+                android:id="@+id/btnNowNext"
+                android:layout_width="58dp"
+                android:layout_height="58dp"
+                android:background="@drawable/bg_player_circle"
+                android:contentDescription="Next"
+                android:padding="16dp"
+                android:scaleType="centerInside"
+                android:src="@drawable/ic_next"
+                app:tint="@color/text_primary" />
+        </LinearLayout>
+
+        <!-- Bottom row of six action tiles -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <ImageButton
+                android:id="@+id/actionQueue"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:background="@drawable/bg_player_tile"
+                android:contentDescription="Up next"
+                android:padding="11dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_queue"
+                app:tint="@color/text_primary" />
+
+            <LinearLayout
+                android:id="@+id/actionSleepTimer"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:layout_marginStart="3dp"
+                android:background="@drawable/bg_player_tile"
+                android:clickable="true"
+                android:contentDescription="Sleep timer"
+                android:focusable="true"
+                android:gravity="center"
+                android:orientation="vertical">
+
+                <ImageView
+                    android:id="@+id/ivSleepTimer"
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:src="@drawable/ic_moon"
+                    app:tint="@color/text_primary" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/actionShuffle"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:layout_marginStart="3dp"
+                android:background="@drawable/bg_player_tile"
+                android:clickable="true"
+                android:contentDescription="Shuffle"
+                android:focusable="true"
+                android:gravity="center"
+                android:orientation="vertical">
+
+                <ImageView
+                    android:id="@+id/ivShuffle"
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:src="@drawable/ic_shuffle"
+                    app:tint="@color/text_primary" />
+            </LinearLayout>
+
+            <ImageButton
+                android:id="@+id/actionLyrics"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:layout_marginStart="3dp"
+                android:background="@drawable/bg_player_tile"
+                android:contentDescription="Lyrics"
+                android:padding="11dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_lyrics"
+                app:tint="@color/text_primary" />
+
+            <LinearLayout
+                android:id="@+id/actionRepeat"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:layout_marginStart="3dp"
+                android:background="@drawable/bg_player_tile"
+                android:clickable="true"
+                android:contentDescription="Repeat"
+                android:focusable="true"
+                android:gravity="center"
+                android:orientation="vertical">
+
+                <ImageView
+                    android:id="@+id/ivNowRepeat"
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:src="@drawable/ic_repeat"
+                    app:tint="@color/text_primary" />
+            </LinearLayout>
+
+            <Space
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
+            <ImageButton
+                android:id="@+id/btnNowMore"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:background="@drawable/bg_player_tile"
+                android:contentDescription="More song options"
+                android:padding="12dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_more"
+                app:tint="@color/text_primary" />
+        </LinearLayout>
     </LinearLayout>
-
-    <!-- The six options. Measured off the reference, these are not six circles spread edge to edge:
-         five rounded tiles sit side by side as a group on the left and the overflow tile is
-         right-aligned on its own. 44dp tiles, 3dp gaps, 14dp corners. -->
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:gravity="center_vertical"
-        android:orientation="horizontal">
-
-        <ImageButton
-            android:id="@+id/actionQueue"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
-            android:background="@drawable/bg_player_tile"
-            android:contentDescription="Up next"
-            android:padding="11dp"
-            android:scaleType="fitCenter"
-            android:src="@drawable/ic_queue"
-            app:tint="@color/text_primary" />
-
-        <LinearLayout
-            android:id="@+id/actionSleepTimer"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
-            android:layout_marginStart="3dp"
-            android:background="@drawable/bg_player_tile"
-            android:clickable="true"
-            android:contentDescription="Sleep timer"
-            android:focusable="true"
-            android:gravity="center"
-            android:orientation="vertical">
-
-            <ImageView
-                android:id="@+id/ivSleepTimer"
-                android:layout_width="22dp"
-                android:layout_height="22dp"
-                android:src="@drawable/ic_moon"
-                app:tint="@color/text_primary" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:id="@+id/actionShuffle"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
-            android:layout_marginStart="3dp"
-            android:background="@drawable/bg_player_tile"
-            android:clickable="true"
-            android:contentDescription="Shuffle"
-            android:focusable="true"
-            android:gravity="center"
-            android:orientation="vertical">
-
-            <ImageView
-                android:id="@+id/ivShuffle"
-                android:layout_width="22dp"
-                android:layout_height="22dp"
-                android:src="@drawable/ic_shuffle"
-                app:tint="@color/text_primary" />
-        </LinearLayout>
-
-        <ImageButton
-            android:id="@+id/actionLyrics"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
-            android:layout_marginStart="3dp"
-            android:background="@drawable/bg_player_tile"
-            android:contentDescription="Lyrics"
-            android:padding="11dp"
-            android:scaleType="fitCenter"
-            android:src="@drawable/ic_lyrics"
-            app:tint="@color/text_primary" />
-
-        <LinearLayout
-            android:id="@+id/actionRepeat"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
-            android:layout_marginStart="3dp"
-            android:background="@drawable/bg_player_tile"
-            android:clickable="true"
-            android:contentDescription="Repeat"
-            android:focusable="true"
-            android:gravity="center"
-            android:orientation="vertical">
-
-            <ImageView
-                android:id="@+id/ivNowRepeat"
-                android:layout_width="22dp"
-                android:layout_height="22dp"
-                android:src="@drawable/ic_repeat"
-                app:tint="@color/text_primary" />
-        </LinearLayout>
-
-        <Space
-            android:layout_width="0dp"
-            android:layout_height="1dp"
-            android:layout_weight="1" />
-
-        <ImageButton
-            android:id="@+id/btnNowMore"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
-            android:background="@drawable/bg_player_tile"
-            android:contentDescription="More song options"
-            android:padding="12dp"
-            android:scaleType="fitCenter"
-            android:src="@drawable/ic_more"
-            app:tint="@color/text_primary" />
-</LinearLayout>
 
 </LinearLayout>
