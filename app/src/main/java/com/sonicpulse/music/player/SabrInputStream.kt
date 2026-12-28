@@ -6,6 +6,7 @@ import com.metrolist.innertubex.sabr.SabrBootstrap
 import com.metrolist.innertubex.sabr.SabrChunk
 import com.metrolist.innertubex.sabr.SabrFailureKind
 import com.metrolist.innertubex.sabr.SabrProtocolException
+import com.metrolist.innertubex.sabr.SabrVideoStream
 import com.metrolist.innertubex.sabr.findSabrProtocolException
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CancellationException
@@ -49,8 +50,43 @@ fun sabrAudioPlaybackChunks(
         SabrAudioStream(
             httpClient = httpClient,
             bootstrap = bootstrap,
-            maxRequestsWithoutProgress = 2,
+            maxRequestsWithoutProgress = 3,
             playbackPositionMs = playbackPositionMs,
+            requestRetryDelay = { delay(it) },
+            initialPlayerTimeMs = initialPlayerTimeMs,
+            tokenSupplier = trackedSupplier,
+        ).chunks().catch { error ->
+            if (tokenAvailable.get() && error is SabrProtocolException && error.kind == SabrFailureKind.ATTESTATION_REQUIRED) {
+                onAttestationPending?.invoke()
+            }
+            throw error
+        }
+    )
+}
+
+@OptIn(ExperimentalSabrApi::class)
+fun sabrVideoPlaybackChunks(
+    httpClient: HttpClient,
+    bootstrap: SabrBootstrap,
+    playbackPositionMs: (() -> Unit)? = null,
+    playbackClockMs: (() -> Long)?,
+    initialPlayerTimeMs: Long,
+    tokenSupplier: (suspend () -> ByteArray?)? = null,
+    onAttestationPending: (() -> Unit)? = null,
+): Flow<SabrChunk> = flow {
+    playbackPositionMs?.invoke()
+    val tokenAvailable = AtomicBoolean(bootstrap.poToken?.isNotEmpty() == true)
+    val trackedSupplier = tokenSupplier?.let { supplier ->
+        suspend {
+            supplier()?.also { if (it.isNotEmpty() && it.size <= 16 * 1024) tokenAvailable.set(true) }
+        }
+    }
+    emitAll(
+        SabrVideoStream(
+            httpClient = httpClient,
+            bootstrap = bootstrap,
+            maxRequestsWithoutProgress = 3,
+            playbackPositionMs = playbackClockMs,
             requestRetryDelay = { delay(it) },
             initialPlayerTimeMs = initialPlayerTimeMs,
             tokenSupplier = trackedSupplier,
@@ -72,8 +108,16 @@ class SabrInputStream(
     private val readTimeoutMs: Long = DEFAULT_READ_TIMEOUT_MS,
     private val seekPrerollMs: Long = DEFAULT_SEEK_PREROLL_MS,
     tempDirectory: File,
+    private val externalPositionMs: (() -> Long)? = null,
     private val onCompleteCacheFile: (((File) -> Boolean) -> Boolean)? = null,
 ) : InputStream(), SeekableMediaSource {
+
+    private data class SegmentTimePoint(
+        val startByte: Long,
+        val endByteExclusive: Long,
+        val startMs: Long,
+        val endMs: Long,
+    )
 
     private val stateLock = Object()
     private val playbackPositionLock = Object()
@@ -92,6 +136,7 @@ class SabrInputStream(
 
     private val cachedRanges = mutableListOf<LongRange>()
     private val cachedChunkEndTimes = mutableMapOf<Long, Long>()
+    private val segmentTimeline = ArrayList<SegmentTimePoint>(64)
     private var readPosition = 0L
     private var completed = false
     private var receivedMedia = false
@@ -109,9 +154,49 @@ class SabrInputStream(
     override val streamFailure: Throwable?
         get() = failure
 
+    private fun currentEffectivePlaybackMs(): Long {
+        val internal = synchronized(playbackPositionLock) { playbackPositionMs }
+        val external = runCatching { externalPositionMs?.invoke() ?: 0L }.getOrDefault(0L).coerceAtLeast(0L)
+        return maxOf(internal, external)
+    }
+
+    /**
+     * Maps a byte offset inside the container to its approximate media timestamp so
+     * [SabrAudioStream] / [SabrVideoStream] readahead pacing advances smoothly as ExoPlayer
+     * consumes bytes (fixing the 20s readahead stall when playbackPositionMs stayed 0) and
+     * mid-file seeks jump straight to the target segment.
+     */
+    private fun estimateTimeMsLocked(bytePosition: Long): Long {
+        if (bytePosition <= 0L) return 0L
+        for (i in segmentTimeline.indices.reversed()) {
+            val seg = segmentTimeline[i]
+            if (bytePosition in seg.startByte until seg.endByteExclusive) {
+                val spanBytes = (seg.endByteExclusive - seg.startByte).coerceAtLeast(1L)
+                val frac = (bytePosition - seg.startByte).toDouble() / spanBytes.toDouble()
+                return (seg.startMs + ((seg.endMs - seg.startMs) * frac).toLong()).coerceAtLeast(0L)
+            }
+        }
+        val dur = expectedDurationMs?.takeIf { it > 0L }
+        val totalBytes = mediaSize?.takeIf { it > 0L }
+        if (dur != null && totalBytes != null) {
+            return ((bytePosition.toDouble() / totalBytes.toDouble()).coerceIn(0.0, 1.0) * dur.toDouble()).toLong()
+        }
+        val lastKnown = segmentTimeline.lastOrNull()
+        if (lastKnown != null && lastKnown.endByteExclusive > 0L && lastKnown.endMs > 0L) {
+            val bytesPerMs = lastKnown.endByteExclusive.toDouble() / lastKnown.endMs.toDouble()
+            if (bytesPerMs > 0.5) {
+                val est = (bytePosition.toDouble() / bytesPerMs).toLong()
+                return if (dur != null) est.coerceIn(0L, dur) else est.coerceAtLeast(0L)
+            }
+        }
+        return synchronized(playbackPositionLock) { playbackPositionMs }
+    }
+
     private fun startIfNeeded(position: Long) {
         if (producer != null || completed || closed || failure != null) return
-        val target = synchronized(playbackPositionLock) { (playbackPositionMs - seekPrerollMs).coerceAtLeast(0L) }
+        val estimated = estimateTimeMsLocked(position)
+        val target = (maxOf(synchronized(playbackPositionLock) { playbackPositionMs }, estimated) - seekPrerollMs)
+            .coerceAtLeast(0L)
         val prefixEnd = cachedEndAt(0L)
         startProducer(if (position == 0L && prefixEnd == null) 0L else maxOf(target, cachedChunkEndTimes[prefixEnd] ?: 0L))
     }
@@ -132,7 +217,7 @@ class SabrInputStream(
         producer?.cancel()
         producer = scope.launch {
             try {
-                streamFactory(initialPlayerTimeMs) { synchronized(playbackPositionLock) { playbackPositionMs } }
+                streamFactory(initialPlayerTimeMs) { currentEffectivePlaybackMs() }
                     .collect { append(generation, it) }
                 val shouldCommit = synchronized(stateLock) {
                     if (closed || producerGeneration != generation) return@launch
@@ -206,6 +291,10 @@ class SabrInputStream(
 
         val count: Int
         synchronized(stateLock) {
+            val preReadEstMs = estimateTimeMsLocked(position + minOf(length, 65_536))
+            synchronized(playbackPositionLock) {
+                if (preReadEstMs > playbackPositionMs) playbackPositionMs = preReadEstMs
+            }
             startIfNeeded(position)
             var availableEnd = cachedEndAt(position)
             val deadlineNanos = if (receivedMedia) {
@@ -238,6 +327,10 @@ class SabrInputStream(
             }
             if (closed || availableEnd == null) return -1
             count = minOf(length.toLong(), availableEnd - position).toInt()
+            val postReadEstMs = estimateTimeMsLocked(position + count)
+            synchronized(playbackPositionLock) {
+                if (postReadEstMs > playbackPositionMs) playbackPositionMs = postReadEstMs
+            }
         }
 
         synchronized(backing) {
@@ -254,6 +347,10 @@ class SabrInputStream(
         synchronized(stateLock) {
             if (closed) return bounded
             readPosition = bounded
+            val seekEstMs = estimateTimeMsLocked(bounded)
+            synchronized(playbackPositionLock) {
+                playbackPositionMs = seekEstMs
+            }
             if (failure?.findSabrProtocolException() != null) return bounded
             if (producer == null) {
                 if (bounded < (mediaSize ?: Long.MAX_VALUE)) startIfNeeded(bounded)
@@ -261,8 +358,13 @@ class SabrInputStream(
             }
             if (bounded < (mediaSize ?: Long.MAX_VALUE) && !isFullyCached()) {
                 val uncached = cachedEndAt(bounded) == null
-                if (uncached && (completed || producer?.isActive != true)) {
-                    startProducer(if (bounded == 0L) 0L else synchronized(playbackPositionLock) { (playbackPositionMs - seekPrerollMs).coerceAtLeast(0L) })
+                val hasInitPrefix = cachedEndAt(0L) != null
+                val lastRange = cachedRanges.lastOrNull()
+                val farJump = hasInitPrefix && lastRange != null &&
+                    (bounded < lastRange.first || bounded > lastRange.last + 512L * 1024L)
+                if (uncached && (completed || producer?.isActive != true || farJump)) {
+                    val targetStartMs = if (bounded == 0L) 0L else (seekEstMs - seekPrerollMs).coerceAtLeast(0L)
+                    startProducer(targetStartMs)
                 }
             }
         }
@@ -301,7 +403,11 @@ class SabrInputStream(
             val startMs = chunk.startMs
             val durationMs = chunk.durationMs
             if (!chunk.isInitialization && startMs != null && durationMs != null && startMs >= 0L && durationMs > 0L) {
-                cachedChunkEndTimes[endRangeExclusive] = startMs + durationMs
+                val endMs = startMs + durationMs
+                cachedChunkEndTimes[endRangeExclusive] = endMs
+                if (segmentTimeline.size < 1024) {
+                    segmentTimeline.add(SegmentTimePoint(chunk.startRange, endRangeExclusive, startMs, endMs))
+                }
             }
             cachedChunkEndTimes.keys.retainAll(cachedRanges.map { it.last + 1L }.toSet())
             val full = mediaSize != null && isFullyCached()

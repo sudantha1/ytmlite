@@ -1,5 +1,7 @@
 package com.sonicpulse.music.data
 
+import com.metrolist.innertubex.sabr.SabrBootstrap
+
 /**
  * User-selectable video streaming resolution tier.
  * Defaults to [P360] (360p) for instant keyframe startup and balanced mobile data usage.
@@ -92,13 +94,15 @@ data class DirectMediaTrack(
     val nominalHeight: Int = 0,
     val durationSeconds: Long? = null,
     val clientName: String = "unknown",
+    val rangeChunkSizeBytes: Long = 1_048_576L,
 )
 
 /**
  * Resolved playable video stream for a track at a requested [VideoQuality].
  *
- * - [MuxedProgressive]: Single interleaved MP4 stream (e.g. itag 18 at 360p) — fastest 1-connection startup.
- * - [AdaptiveMerged]: Separate video + audio fMP4/WebM tracks paired via Media3 MergingMediaSource.
+ * - [MuxedProgressive]: Single interleaved MP4 stream (e.g. IOS_PRODUCER itag 18 at 360p) — fastest 1-connection startup.
+ * - [SabrMerged]: 2026 SABR video + audio streams (e.g. VISIONOS_SABR / WEB_REMIX_SABR) paired via MergingMediaSource.
+ * - [AdaptiveMerged]: Deciphered + PoToken-signed direct video + audio fMP4/WebM tracks paired via MergingMediaSource.
  * - [Hls]: Multi-variant HLS (.m3u8) manifest constrained by max video dimensions.
  */
 sealed class ResolvedVideoStream(
@@ -109,6 +113,7 @@ sealed class ResolvedVideoStream(
     open val durationSeconds: Long?,
     open val expiresAtMs: Long,
     open val clientName: String,
+    open val profileId: String,
 ) {
     val resolutionBadge: String
         get() = if (actualHeight > 0) "${actualHeight}p" else requestedQuality.badge
@@ -122,7 +127,24 @@ sealed class ResolvedVideoStream(
         override val durationSeconds: Long?,
         override val expiresAtMs: Long,
         override val clientName: String,
-    ) : ResolvedVideoStream(videoId, requestedQuality, actualHeight, width, durationSeconds, expiresAtMs, clientName)
+        override val profileId: String,
+    ) : ResolvedVideoStream(videoId, requestedQuality, actualHeight, width, durationSeconds, expiresAtMs, clientName, profileId)
+
+    data class SabrMerged(
+        override val videoId: String,
+        override val requestedQuality: VideoQuality,
+        val bootstrap: SabrBootstrap,
+        val videoContentLengthBytes: Long?,
+        val audioContentLengthBytes: Long?,
+        val tokenSupplier: (suspend () -> ByteArray?)?,
+        val onSabrAttestationPending: (() -> Unit)?,
+        override val actualHeight: Int,
+        override val width: Int,
+        override val durationSeconds: Long?,
+        override val expiresAtMs: Long,
+        override val clientName: String,
+        override val profileId: String,
+    ) : ResolvedVideoStream(videoId, requestedQuality, actualHeight, width, durationSeconds, expiresAtMs, clientName, profileId)
 
     data class AdaptiveMerged(
         override val videoId: String,
@@ -134,7 +156,8 @@ sealed class ResolvedVideoStream(
         override val durationSeconds: Long?,
         override val expiresAtMs: Long,
         override val clientName: String,
-    ) : ResolvedVideoStream(videoId, requestedQuality, actualHeight, width, durationSeconds, expiresAtMs, clientName)
+        override val profileId: String,
+    ) : ResolvedVideoStream(videoId, requestedQuality, actualHeight, width, durationSeconds, expiresAtMs, clientName, profileId)
 
     data class Hls(
         override val videoId: String,
@@ -146,5 +169,6 @@ sealed class ResolvedVideoStream(
         override val durationSeconds: Long?,
         override val expiresAtMs: Long,
         override val clientName: String,
-    ) : ResolvedVideoStream(videoId, requestedQuality, maxHeight, maxWidth, durationSeconds, expiresAtMs, clientName)
+        override val profileId: String,
+    ) : ResolvedVideoStream(videoId, requestedQuality, maxHeight, maxWidth, durationSeconds, expiresAtMs, clientName, profileId)
 }

@@ -57,6 +57,7 @@ class HttpRangeInputStream(
     requestHeaders: Map<String, String>,
     mediaSize: Long = 0L,
     private val chunkSize: Int = DEFAULT_CHUNK_SIZE,
+    initialChunkSize: Int = STARTUP_PROBE_CHUNK_SIZE,
     private val startupRequestTimeoutMs: Long = DEFAULT_STARTUP_REQUEST_TIMEOUT_MS,
     private val requestTimeoutMs: Long = DEFAULT_REQUEST_TIMEOUT_MS,
     private val prefetchAhead: Boolean = true,
@@ -71,6 +72,8 @@ class HttpRangeInputStream(
         val headers: Map<String, String>,
     )
 
+    private val probeFloorSize = minOf(initialChunkSize.coerceAtLeast(STARTUP_PROBE_CHUNK_SIZE), chunkSize)
+
     @Volatile
     private var mediaRequest = MediaRequest(url, requestHeaders)
     private val renewalLock = Mutex()
@@ -80,11 +83,12 @@ class HttpRangeInputStream(
     private val chunkSemaphore = Semaphore(MAX_CONCURRENT_CHUNK_REQUESTS)
     private var position = 0L
     private val chunkCache = LinkedHashMap<Long, ByteArray>(MAX_CACHED_CHUNKS, 0.75f, true)
+    private var pinnedZeroChunk: ByteArray? = null
     private val inFlightChunks = mutableMapOf<Long, Deferred<ByteArray>>()
     private var activeChunkStart = -1L
     private var activeChunkBytes = byteArrayOf()
-    private var nextDemandChunkSize = minOf(STARTUP_PROBE_CHUNK_SIZE, chunkSize)
-    private var demandChunkLimit = if (targetRequestDurationMs != null) nextDemandChunkSize else chunkSize
+    private var nextDemandChunkSize = probeFloorSize
+    private var demandChunkLimit = if (targetRequestDurationMs != null) maxOf(nextDemandChunkSize, chunkSize / 2) else chunkSize
     private var hasFetchedChunk = false
     private var prefetchJob: Job? = null
     private val activeCalls = mutableSetOf<Call>()
@@ -186,7 +190,7 @@ class HttpRangeInputStream(
                 prefetchJob?.cancel()
                 activeChunkBytes = byteArrayOf()
                 activeChunkStart = -1L
-                nextDemandChunkSize = minOf(STARTUP_PROBE_CHUNK_SIZE, chunkSize)
+                nextDemandChunkSize = probeFloorSize
             }
         }
         return bounded
@@ -204,7 +208,10 @@ class HttpRangeInputStream(
             inFlightChunks.clear()
         }
         synchronized(this) {
-            synchronized(chunkCache) { chunkCache.clear() }
+            synchronized(chunkCache) {
+                chunkCache.clear()
+                pinnedZeroChunk = null
+            }
             prefetchJob?.cancel()
             activeChunkBytes = byteArrayOf()
             activeChunkStart = -1L
@@ -222,7 +229,9 @@ class HttpRangeInputStream(
         sizeToFetch: Int,
         acquirePermit: Boolean = true,
     ): ByteArray = coroutineScope {
-        val cached = synchronized(chunkCache) { chunkCache[start] }
+        val cached = synchronized(chunkCache) {
+            if (start == 0L && pinnedZeroChunk != null) pinnedZeroChunk else chunkCache[start]
+        }
         if (cached != null) return@coroutineScope cached
 
         val candidate = async(Dispatchers.IO, start = CoroutineStart.LAZY) {
@@ -250,6 +259,10 @@ class HttpRangeInputStream(
 
     private fun cachedChunkAt(position: Long): Pair<Long, ByteArray>? =
         synchronized(chunkCache) {
+            val zero = pinnedZeroChunk
+            if (zero != null && position >= 0L && position < zero.size) {
+                return@synchronized 0L to zero
+            }
             val entry = chunkCache.entries.firstOrNull { (start, bytes) ->
                 position >= start && position - start < bytes.size
             } ?: return@synchronized null
@@ -263,7 +276,7 @@ class HttpRangeInputStream(
             val sequential = activeChunkStart >= 0L && requestedPosition == activeChunkStart + activeChunkBytes.size
             if (!sequential && hasFetchedChunk) {
                 prefetchJob?.cancel()
-                nextDemandChunkSize = minOf(STARTUP_PROBE_CHUNK_SIZE, chunkSize)
+                nextDemandChunkSize = probeFloorSize
             }
             hasFetchedChunk = true
             nextDemandChunkSize = minOf(nextDemandChunkSize, demandChunkLimit)
@@ -310,6 +323,9 @@ class HttpRangeInputStream(
     private fun putChunk(start: Long, bytes: ByteArray) {
         synchronized(chunkCache) {
             if (closed) return
+            if (start == 0L) {
+                pinnedZeroChunk = bytes
+            }
             chunkCache[start] = bytes
             while (chunkCache.size > MAX_CACHED_CHUNKS) {
                 val it = chunkCache.entries.iterator()
@@ -450,7 +466,7 @@ class HttpRangeInputStream(
                 targetRequestDurationMs?.let { targetMs ->
                     synchronized(this) {
                         demandChunkLimit = (bytes.size.toDouble() * targetMs / bodyDurationMs.coerceAtLeast(1L))
-                            .coerceIn(minOf(STARTUP_PROBE_CHUNK_SIZE, chunkSize).toDouble(), chunkSize.toDouble())
+                            .coerceIn(probeFloorSize.toDouble(), chunkSize.toDouble())
                             .toInt()
                     }
                 }
@@ -535,7 +551,7 @@ class HttpRangeInputStream(
         private const val DEFAULT_STARTUP_REQUEST_TIMEOUT_MS = 15_000L
         private const val DEFAULT_REQUEST_TIMEOUT_MS = 20_000L
         private const val MAX_CONCURRENT_CHUNK_REQUESTS = 2
-        private const val MAX_CACHED_CHUNKS = 3
+        private const val MAX_CACHED_CHUNKS = 5
         private const val MAX_URL_RENEWALS = 2
         private const val MAX_TRANSIENT_RETRIES = 3
     }

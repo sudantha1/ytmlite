@@ -276,12 +276,17 @@ class MainActivity : AppCompatActivity() {
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            syncPlayIcons(isPlaying)
+            syncPlayIcons()
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            syncPlayIcons()
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             progressBar.visibility = if (playbackState == Player.STATE_BUFFERING) View.VISIBLE else View.GONE
-            if (playbackState == Player.STATE_READY) {
+            syncPlayIcons()
+            if (playbackState == Player.STATE_READY || playbackState == Player.STATE_BUFFERING) {
                 lastPlaybackError = null
                 syncMiniPlayerMetadata()
             }
@@ -308,7 +313,7 @@ class MainActivity : AppCompatActivity() {
             lastPlaybackError = "${error.errorCodeName}\n\n$cause"
             tvMiniArtist.text = "Playback error — tap to inspect"
             tvMiniArtist.startMarqueeOnOverflow()
-            syncPlayIcons(false)
+            syncPlayIcons()
         }
     }
 
@@ -762,8 +767,14 @@ class MainActivity : AppCompatActivity() {
 
         // Mini-Player Controls
         miniPlayer.setOnClickListener {
+            val c = mediaController
             val detail = lastPlaybackError
-            if (detail != null) {
+            val healthyOrRecovering = c != null && (
+                c.isPlaying ||
+                    c.playbackState == Player.STATE_READY ||
+                    c.playbackState == Player.STATE_BUFFERING
+                )
+            if (detail != null && !healthyOrRecovering) {
                 AlertDialog.Builder(this)
                     .setTitle("Playback Error")
                     .setMessage(detail)
@@ -785,7 +796,13 @@ class MainActivity : AppCompatActivity() {
                 it.animate().scaleX(1f).scaleY(1f).setDuration(90).start()
             }.start()
             val c = mediaController ?: return@setOnClickListener
-            if (c.isPlaying) c.pause() else c.play()
+            if (c.isPlaying || (c.playWhenReady && c.playbackState == Player.STATE_BUFFERING)) {
+                c.pause()
+            } else {
+                if (c.playbackState == Player.STATE_IDLE) c.prepare()
+                if (c.playbackState == Player.STATE_ENDED) c.seekToDefaultPosition()
+                c.play()
+            }
         }
 
         btnMiniNext.setOnClickListener {
@@ -2285,8 +2302,10 @@ class MainActivity : AppCompatActivity() {
         tvHomeSubtitle.startMarqueeOnOverflow()
     }
 
-    private fun syncPlayIcons(isPlaying: Boolean) {
-        val icon = if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play
+    private fun syncPlayIcons() {
+        val c = mediaController
+        val showPause = c != null && (c.isPlaying || (c.playWhenReady && c.playbackState == Player.STATE_BUFFERING))
+        val icon = if (showPause) R.drawable.ic_pause else R.drawable.ic_play
         btnMiniPlayPause.setImageResource(icon)
         btnDockPlayPause.setImageResource(icon)
     }
@@ -2308,7 +2327,7 @@ class MainActivity : AppCompatActivity() {
         }
         if (!dockCollapsed) miniPlayer.visibility = View.VISIBLE
         syncMiniPlayerMetadata()
-        syncPlayIcons(controller.isPlaying)
+        syncPlayIcons()
         progressBar.visibility = if (controller.playbackState == Player.STATE_BUFFERING) View.VISIBLE else View.GONE
     }
 

@@ -52,7 +52,12 @@ class ActiveStreamPool {
     fun evict(videoId: String) {
         synchronized(lock) {
             val matching = entries.keys.filter {
-                it == videoId || it.startsWith("vtrack:$videoId:") || it == "cache:$videoId" || it == "download:$videoId"
+                it == videoId ||
+                    it.startsWith("vtrack:$videoId:") ||
+                    it.startsWith("sabr-v:$videoId:") ||
+                    it.startsWith("sabr-a:$videoId:") ||
+                    it == "cache:$videoId" ||
+                    it == "download:$videoId"
             }
             matching.forEach { k ->
                 entries.remove(k)?.let { runCatching { it.close() } }
@@ -145,6 +150,7 @@ class SonicPulseDataSource(
                         )
                     },
                     tempDirectory = context.cacheDir,
+                    externalPositionMs = { VideoPlaybackState.livePlaybackPositionMs },
                     onCompleteCacheFile = { copyFn ->
                         DirectAudioCache.commitCompleteBytes(videoId, requestedQuality, copyFn)
                     }
@@ -351,7 +357,8 @@ private class BufferedAudioDataSource(
 /**
  * Bounded-range DataSource for a pre-resolved [com.sonicpulse.music.data.DirectMediaTrack]
  * (either muxed progressive 360p MP4, adaptive video fMP4/WebM, or paired adaptive audio).
- * Uses [HttpRangeInputStream] so YouTube never throttles playback and seeking is instant via sidx/Cues.
+ * Uses [HttpRangeInputStream] with pinned header chunk and large startup probe so container headers
+ * + first video keyframe arrive in a single HTTPS round trip and seeks never reload from 0:00.
  */
 @OptIn(UnstableApi::class)
 class DirectTrackDataSource(
@@ -370,11 +377,18 @@ class DirectTrackDataSource(
         val poolKey = "vtrack:${track.videoId}:${track.itag}:${quality.name}"
 
         if (contentLen > 0L) {
-            val chunkBytes = when {
+            val clientLimit = track.rangeChunkSizeBytes.coerceIn(262_144L, 2_097_152L).toInt()
+            val desiredChunk = when {
                 !isVideoTrack -> 524_288
                 quality.maxHeight <= 360 -> 786_432
                 quality.maxHeight <= 720 -> 1_310_720
                 else -> 1_835_008
+            }
+            val chunkBytes = minOf(desiredChunk, clientLimit)
+            val startupBytes = when {
+                !isVideoTrack -> 131_072
+                quality.maxHeight <= 480 -> 262_144
+                else -> 393_216
             }
             val ranged = streamPool.getOrCreate(poolKey) {
                 HttpRangeInputStream(
@@ -383,10 +397,18 @@ class DirectTrackDataSource(
                     requestHeaders = track.headers,
                     mediaSize = contentLen,
                     chunkSize = chunkBytes,
+                    initialChunkSize = startupBytes,
                     prefetchAhead = true,
                     targetRequestDurationMs = 8_000L,
                     renewUrl = {
                         val refreshed = runCatching {
+                            SonicPulseEngine.streamResolver.reportVideoPlaybackFailure(
+                                videoId = track.videoId,
+                                clientName = track.clientName,
+                                profileId = null,
+                                httpStatus = 403,
+                                isSabrAttestation = false
+                            )
                             SonicPulseEngine.streamResolver.resolveVideo(
                                 videoId = track.videoId,
                                 quality = quality,
@@ -437,5 +459,88 @@ class DirectTrackDataSource(
     ) : DataSource.Factory {
         override fun createDataSource(): DataSource =
             DirectTrackDataSource(track, quality, streamPool, isVideoTrack)
+    }
+}
+
+/**
+ * Pooled SABR DataSource for 2026 SABR Video + Audio playback (e.g. VISIONOS_SABR / WEB_REMIX_SABR),
+ * paired inside Media3 [androidx.media3.exoplayer.source.MergingMediaSource].
+ */
+@OptIn(UnstableApi::class)
+class SabrTrackDataSource(
+    private val context: Context,
+    private val stream: com.sonicpulse.music.data.ResolvedVideoStream.SabrMerged,
+    private val streamPool: ActiveStreamPool,
+    private val isVideoTrack: Boolean,
+) : BaseDataSource(/* isNetwork = */ true) {
+
+    private var delegate: DataSource? = null
+    private var openedUri: Uri = Uri.EMPTY
+
+    override fun open(dataSpec: DataSpec): Long {
+        openedUri = dataSpec.uri
+        val poolKey = if (isVideoTrack) {
+            "sabr-v:${stream.videoId}:${stream.requestedQuality.name}"
+        } else {
+            "sabr-a:${stream.videoId}:${stream.requestedQuality.name}"
+        }
+        val mediaLen = if (isVideoTrack) {
+            stream.videoContentLengthBytes ?: stream.bootstrap.selectedVideoContentLengthBytes
+        } else {
+            stream.audioContentLengthBytes ?: stream.bootstrap.contentLengthBytes
+        }
+        val sabrSource = streamPool.getOrCreate(poolKey) {
+            SabrInputStream(
+                mediaSize = mediaLen,
+                expectedDurationMs = stream.bootstrap.durationMs,
+                streamFactory = { initial, pos ->
+                    if (isVideoTrack) {
+                        sabrVideoPlaybackChunks(
+                            httpClient = SonicPulseEngine.httpClient,
+                            bootstrap = stream.bootstrap,
+                            playbackClockMs = pos,
+                            initialPlayerTimeMs = initial,
+                            tokenSupplier = stream.tokenSupplier,
+                            onAttestationPending = stream.onSabrAttestationPending,
+                        )
+                    } else {
+                        sabrAudioPlaybackChunks(
+                            httpClient = SonicPulseEngine.httpClient,
+                            bootstrap = stream.bootstrap,
+                            playbackPositionMs = pos,
+                            initialPlayerTimeMs = initial,
+                            tokenSupplier = stream.tokenSupplier,
+                            onAttestationPending = stream.onSabrAttestationPending,
+                        )
+                    }
+                },
+                tempDirectory = context.cacheDir,
+                externalPositionMs = { VideoPlaybackState.livePlaybackPositionMs },
+                onCompleteCacheFile = null
+            )
+        }
+        val wrapped = BufferedAudioDataSource(SeekableMediaDataSource(sabrSource, isNetwork = true))
+        delegate = wrapped
+        return wrapped.open(dataSpec)
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+        delegate?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
+
+    override fun getUri(): Uri = openedUri
+
+    override fun close() {
+        runCatching { delegate?.close() }
+        delegate = null
+    }
+
+    class Factory(
+        private val context: Context,
+        private val stream: com.sonicpulse.music.data.ResolvedVideoStream.SabrMerged,
+        private val streamPool: ActiveStreamPool,
+        private val isVideoTrack: Boolean,
+    ) : DataSource.Factory {
+        override fun createDataSource(): DataSource =
+            SabrTrackDataSource(context.applicationContext, stream, streamPool, isVideoTrack)
     }
 }

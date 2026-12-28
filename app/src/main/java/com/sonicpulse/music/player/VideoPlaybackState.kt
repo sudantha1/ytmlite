@@ -1,6 +1,7 @@
 package com.sonicpulse.music.player
 
 import android.net.Uri
+import android.view.TextureView
 import androidx.media3.common.MediaItem
 import com.sonicpulse.music.data.SongItem
 import com.sonicpulse.music.data.VideoCounterpart
@@ -8,12 +9,14 @@ import com.sonicpulse.music.data.VideoQuality
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.lang.ref.WeakReference
 
 /**
  * Shared single-process reactive state for the Now Playing Song / Video switch.
  *
- * Kept lightweight and lock-free via [StateFlow]s so [PlaybackService] and `NowPlayingActivity`
- * stay in instant sync across mode switches, track skips, quality changes, PiP, and fullscreen.
+ * Kept lightweight and lock-free via [StateFlow]s plus a direct main-thread [TextureView] binder so
+ * [PlaybackService] and `NowPlayingActivity` stay in instant sync across mode switches, Mini Player
+ * <-> Full Player transitions, track skips, quality changes, PiP, and fullscreen.
  */
 object VideoPlaybackState {
 
@@ -34,6 +37,10 @@ object VideoPlaybackState {
             get() = if (actualHeight > 0) "${actualHeight}p" else quality.badge
     }
 
+    /** Updated by PlaybackService so SabrInputStream readahead always knows the live playhead. */
+    @Volatile
+    var livePlaybackPositionMs: Long = 0L
+
     private val _isVideoMode = MutableStateFlow(false)
     val isVideoMode: StateFlow<Boolean> = _isVideoMode.asStateFlow()
 
@@ -46,8 +53,43 @@ object VideoPlaybackState {
     private val _surfaceAttached = MutableStateFlow(false)
     val surfaceAttached: StateFlow<Boolean> = _surfaceAttached.asStateFlow()
 
+    /** Increments every time ExoPlayer renders the first frame onto a newly attached TextureView. */
+    private val _renderedFrameSeq = MutableStateFlow(0L)
+    val renderedFrameSeq: StateFlow<Long> = _renderedFrameSeq.asStateFlow()
+
     private val _statusMessage = MutableStateFlow<Pair<Long, String>?>(null)
     val statusMessage: StateFlow<Pair<Long, String>?> = _statusMessage.asStateFlow()
+
+    private var activeTextureViewRef: WeakReference<TextureView>? = null
+    private var surfaceBinder: ((attach: TextureView?, clear: TextureView?) -> Unit)? = null
+
+    fun registerPlayerSurfaceBinder(binder: ((attach: TextureView?, clear: TextureView?) -> Unit)?) {
+        surfaceBinder = binder
+        val existing = activeTextureViewRef?.get()
+        if (binder != null && existing != null) {
+            binder(existing, null)
+        }
+    }
+
+    /**
+     * Binds [textureView] directly to [PlaybackService]'s ExoPlayer on the main thread with zero
+     * Binder IPC delay. Immune to overlapping Activity A `onStop` / Activity B `onStart` races.
+     */
+    fun attachTextureView(textureView: TextureView) {
+        val prev = activeTextureViewRef?.get()
+        activeTextureViewRef = WeakReference(textureView)
+        _surfaceAttached.value = true
+        surfaceBinder?.invoke(textureView, if (prev != null && prev !== textureView) prev else null)
+    }
+
+    fun detachTextureView(textureView: TextureView) {
+        val current = activeTextureViewRef?.get()
+        if (current === textureView || current == null) {
+            activeTextureViewRef = null
+            _surfaceAttached.value = false
+            surfaceBinder?.invoke(null, textureView)
+        }
+    }
 
     fun setVideoModeFlag(enabled: Boolean) {
         _isVideoMode.value = enabled
@@ -73,14 +115,11 @@ object VideoPlaybackState {
     }
 
     fun markFirstFrameRendered() {
+        _renderedFrameSeq.value = _renderedFrameSeq.value + 1L
         val cur = _activeVideo.value ?: return
         if (!cur.firstFrameRendered) {
             _activeVideo.value = cur.copy(firstFrameRendered = true)
         }
-    }
-
-    fun setSurfaceAttached(attached: Boolean) {
-        _surfaceAttached.value = attached
     }
 
     fun postMessage(message: String) {

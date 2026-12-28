@@ -1010,6 +1010,9 @@ object SonicPulseEngine {
         )
     }
 
+    fun peekCachedLyrics(videoId: String): LyricsResult? =
+        if (videoId.isBlank()) null else synchronized(lyricsCacheLock) { lyricsCache[videoId] }
+
     suspend fun getLyrics(videoId: String): LyricsResult? = withContext(Dispatchers.IO) {
         if (videoId.isBlank()) return@withContext null
         synchronized(lyricsCacheLock) {
@@ -1155,7 +1158,8 @@ object SonicPulseEngine {
     )
 
     private suspend fun resolveVideoCounterpartUncached(song: SongItem): VideoCounterpart? {
-        ensureVisitorDataIfNeeded()
+        // NOTE: Never call ensureVisitorDataIfNeeded() / replaceSession() here — mutating InnerTube
+        // session generation mid-playback cancels active InnerTubeExtractor stream resolutions!
         val songId = song.videoId.trim()
         var primaryVideoType: String? = null
 
@@ -1262,7 +1266,7 @@ object SonicPulseEngine {
         // Stage 4: Check if songId itself is a real non-Topic video rather than a static Art Track
         if (primaryVideoType != "MUSIC_VIDEO_TYPE_ATV") {
             val selfPlayable = runCatching {
-                val resp = innerTube.player(YouTubeClient.ANDROID_VR_NO_AUTH, songId)
+                val resp = innerTube.player(YouTubeClient.IOS_PRODUCER, songId)
                     .bodyAsTextLimited(2 * 1024 * 1024)
                 val details = NetworkClient.sharedJson.parseToJsonElement(resp).jsonObject["videoDetails"] as? JsonObject
                 if (details != null && !isStaticArtTrackDetails(details)) {

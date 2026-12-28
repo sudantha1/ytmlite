@@ -66,6 +66,7 @@ class PlaybackService : MediaSessionService() {
     private lateinit var player: ExoPlayer
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeStreams = ConcurrentHashMap<String, ResolvedAudioStream>()
+    private val activeVideoStreams = ConcurrentHashMap<String, ResolvedVideoStream>()
     private val streamPool = ActiveStreamPool()
     private val retryCountByVideoId = ConcurrentHashMap<String, Int>()
 
@@ -75,6 +76,7 @@ class PlaybackService : MediaSessionService() {
     private var persistenceJob: Job? = null
     private var sleepFadeJob: Job? = null
     private var videoSwitchJob: Job? = null
+    private var backgroundPrefetchJob: Job? = null
     private var reportedStartVideoId: String? = null
 
     /** True only while the persisted queue is being replayed into a cold player. */
@@ -133,7 +135,11 @@ class PlaybackService : MediaSessionService() {
             activeStreams,
             streamPool
         )
-        val mediaSourceFactory = SonicPulseMediaSourceFactory(upstreamFactory, streamPool)
+        val mediaSourceFactory = SonicPulseMediaSourceFactory(
+            appContext = applicationContext,
+            dataSourceFactory = upstreamFactory,
+            streamPool = streamPool
+        )
 
         // Start as soon as the first playable audio is ready, then build a meaningful reserve.
         // A tiny rebuffer threshold made slow/variable links repeatedly stall a moment after start.
@@ -174,19 +180,28 @@ class PlaybackService : MediaSessionService() {
                 !SoundState.active && !VideoPlaybackState.isVideoMode.value
         )
 
-        // Suspend video track decoding while NowPlaying / PiP surface is closed so background audio
-        // never wastes battery or mobile data decoding unseen video frames.
+        // Bind NowPlayingActivity's TextureView directly to ExoPlayer in-process on the main thread.
+        // Crucially, detaching the TextureView when collapsing to Mini Player does NOT disable
+        // C.TRACK_TYPE_VIDEO or replace the MediaItem — ExoPlayer swaps seamlessly to its 1x1
+        // PlaceholderSurface and back in <2 ms so Mini Player <-> Full Player never reloads!
+        VideoPlaybackState.registerPlayerSurfaceBinder { attachView, clearView ->
+            if (clearView != null) {
+                runCatching { player.clearVideoTextureView(clearView) }
+            }
+            if (attachView != null) {
+                runCatching { player.setVideoTextureView(attachView) }
+            }
+        }
+
         serviceScope.launch(Dispatchers.Main) {
             VideoPlaybackState.surfaceAttached.collect { attached ->
-                updateVideoTrackConstraint(surfaceAttached = attached)
                 if (attached) {
                     val item = player.currentMediaItem
                     if (item != null) {
                         if (VideoPlaybackState.isVideoMode.value && !VideoPlaybackState.isVideoMediaItem(item)) {
                             switchCurrentTrackMediaMode(wantVideo = true, userInitiated = false)
-                        } else if (!VideoPlaybackState.isVideoMode.value) {
-                            val song = mediaItemToSong(item)
-                            serviceScope.launch { SonicPulseEngine.prewarmVideo(song, AccountPrefs.videoQuality) }
+                        } else if (!VideoPlaybackState.isVideoMode.value && player.playbackState == Player.STATE_READY) {
+                            scheduleCalmPostReadyPrefetch()
                         }
                     }
                 }
@@ -243,13 +258,25 @@ class PlaybackService : MediaSessionService() {
                 VideoPlaybackState.markFirstFrameRendered()
             }
 
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                VideoPlaybackState.livePlaybackPositionMs = newPosition.positionMs.coerceAtLeast(0L)
+            }
+
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 // An in-place Song <-> Video or VideoQuality swap on the same track must not wipe
                 // the infinite radio continuation token or double-count listening history.
                 if (isSwappingMediaMode()) {
+                    VideoPlaybackState.livePlaybackPositionMs = player.currentPosition.coerceAtLeast(0L)
                     if (player.playWhenReady) armStallWatchdog()
                     return
                 }
+                backgroundPrefetchJob?.cancel()
+                VideoPlaybackState.livePlaybackPositionMs = 0L
+
                 // setMediaItems() replaces a queue before the UI's follow-up custom command
                 // is necessarily delivered. Invalidate old radio fetches at the player event.
                 if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) {
@@ -271,45 +298,19 @@ class PlaybackService : MediaSessionService() {
                 persistPlaybackState(full = true)
                 if (!sleepTimerExpired) ensureInfiniteQueueIfNeeded(force = false)
 
-                if (mediaItem != null) {
-                    val currentSong = mediaItemToSong(mediaItem)
-                    if (VideoPlaybackState.isVideoMode.value &&
-                        VideoPlaybackState.surfaceAttached.value &&
-                        !VideoPlaybackState.isVideoMediaItem(mediaItem)
-                    ) {
-                        switchCurrentTrackMediaMode(wantVideo = true, userInitiated = false)
-                    } else if (VideoPlaybackState.surfaceAttached.value) {
-                        // Pre-warm current track's video counterpart + 360p stream so tapping Video is instant!
-                        serviceScope.launch {
-                            SonicPulseEngine.prewarmVideo(currentSong, AccountPrefs.videoQuality)
-                        }
-                    }
-                }
-
-                // Resolve the next stream while this track is playing; tapping Next can then
-                // reuse the short-lived URL/headers and avoid an avoidable resolver round trip.
-                val nextIndex = player.currentMediaItemIndex + 1
-                if (nextIndex in 0 until player.mediaItemCount) {
-                    val nextItem = player.getMediaItemAt(nextIndex)
-                    val nextSong = mediaItemToSong(nextItem)
-                    serviceScope.launch {
-                        runCatching {
-                            val effective = com.sonicpulse.music.data.NetworkQualityMonitor.resolveEffectiveQuality(
-                                AccountPrefs.audioQuality
-                            )
-                            SonicPulseEngine.streamResolver.resolve(
-                                videoId = nextSong.videoId,
-                                audioQuality = effective
-                            )
-                            if (VideoPlaybackState.isVideoMode.value && VideoPlaybackState.surfaceAttached.value) {
-                                SonicPulseEngine.prewarmVideo(nextSong, AccountPrefs.videoQuality)
-                            }
-                        }
-                    }
+                // If Video Mode is active, immediately switch the newly selected track into Video
+                // Mode (even while collapsed to Mini Player!) so expanding Full Player later is 0ms.
+                // All non-essential prefetches wait until STATE_READY so current playback has 100% bandwidth.
+                if (mediaItem != null &&
+                    VideoPlaybackState.isVideoMode.value &&
+                    !VideoPlaybackState.isVideoMediaItem(mediaItem)
+                ) {
+                    switchCurrentTrackMediaMode(wantVideo = true, userInitiated = false)
                 }
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                VideoPlaybackState.livePlaybackPositionMs = player.currentPosition.coerceAtLeast(0L)
                 syncWidget()
                 updatePersistenceTicker()
                 if (isPlaying) {
@@ -342,14 +343,25 @@ class PlaybackService : MediaSessionService() {
                     SleepTimerManager.onCurrentSongEnded()
                 when (playbackState) {
                     Player.STATE_READY -> {
-                        val mediaId = player.currentMediaItem?.mediaId ?: return
+                        val currentItem = player.currentMediaItem ?: return
+                        val mediaId = currentItem.mediaId
                         val videoId = SongItem.extractVideoId(mediaId)
+                        VideoPlaybackState.livePlaybackPositionMs = player.currentPosition.coerceAtLeast(0L)
                         retryCountByVideoId.remove(videoId)
+                        VideoPlaybackState.extractTargetVideoId(currentItem)?.let { targetVid ->
+                            retryCountByVideoId.remove("video:$targetVid")
+                            activeVideoStreams[targetVid]?.let { vStream ->
+                                SonicPulseEngine.streamResolver.reportPlaybackSuccess(vStream.profileId)
+                            }
+                        }
                         activeStreams[videoId]?.let { stream ->
                             SonicPulseEngine.streamResolver.reportPlaybackSuccess(stream.profileId)
                             reportPlaybackStartIfNeeded(stream)
                         }
-                        if (!isRestoringQueue()) persistPlaybackState(full = false)
+                        if (!isRestoringQueue()) {
+                            persistPlaybackState(full = false)
+                            scheduleCalmPostReadyPrefetch()
+                        }
                         if (player.playWhenReady) {
                             armStallWatchdog()
                         }
@@ -476,7 +488,13 @@ class PlaybackService : MediaSessionService() {
         when (intent?.action) {
             ACTION_WIDGET_PLAY_PAUSE -> {
                 if (player.mediaItemCount > 0) {
-                    if (player.isPlaying) player.pause() else player.play()
+                    if (player.isPlaying || (player.playWhenReady && player.playbackState == Player.STATE_BUFFERING)) {
+                        player.pause()
+                    } else {
+                        if (player.playbackState == Player.STATE_IDLE) player.prepare()
+                        if (player.playbackState == Player.STATE_ENDED) player.seekToDefaultPosition()
+                        player.play()
+                    }
                 } else {
                     val launch = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     startActivity(launch)
@@ -488,6 +506,62 @@ class PlaybackService : MediaSessionService() {
             ACTION_APPLY_SETTINGS -> applyUserSettings()
         }
         return super.onStartCommand(intent, flags, startId)
+    }
+
+    /**
+     * Runs non-essential prefetches (next track audio + optional instant 360p video prewarm)
+     * strictly AFTER the active track reaches [Player.STATE_READY], one step at a time, so
+     * active playback startup never competes for network bandwidth or BotGuard PoToken minting.
+     */
+    private fun scheduleCalmPostReadyPrefetch() {
+        backgroundPrefetchJob?.cancel()
+        val currentItem = runCatching { player.currentMediaItem }.getOrNull() ?: return
+        val currentSong = mediaItemToSong(currentItem)
+        val nextIndex = player.currentMediaItemIndex + 1
+        val nextSong = if (nextIndex in 0 until player.mediaItemCount) {
+            mediaItemToSong(player.getMediaItemAt(nextIndex))
+        } else {
+            null
+        }
+        val expectedCanonicalId = currentSong.videoId
+
+        backgroundPrefetchJob = serviceScope.launch {
+            delay(1_800L)
+            val stillSameAndReady = withContext(Dispatchers.Main) {
+                val live = player.currentMediaItem
+                live != null &&
+                    VideoPlaybackState.canonicalSongId(live) == expectedCanonicalId &&
+                    player.playbackState == Player.STATE_READY
+            }
+            if (!stillSameAndReady) return@launch
+
+            if (nextSong != null && nextSong.videoId.isNotBlank()) {
+                runCatching {
+                    val effective = com.sonicpulse.music.data.NetworkQualityMonitor.resolveEffectiveQuality(
+                        AccountPrefs.audioQuality
+                    )
+                    SonicPulseEngine.streamResolver.resolve(
+                        videoId = nextSong.videoId,
+                        audioQuality = effective
+                    )
+                }
+            }
+
+            delay(650L)
+            if (VideoPlaybackState.isVideoMode.value) {
+                if (nextSong != null && nextSong.videoId.isNotBlank()) {
+                    runCatching { SonicPulseEngine.prewarmVideo(nextSong, AccountPrefs.videoQuality) }
+                }
+            } else if (VideoPlaybackState.surfaceAttached.value) {
+                val cp = runCatching { SonicPulseEngine.resolveVideoCounterpart(currentSong) }.getOrNull()
+                if (cp != null && AccountPrefs.videoQuality == VideoQuality.P360) {
+                    // 360p IOS_PRODUCER prewarm is tokenless & cipher-free — zero contention with audio!
+                    runCatching {
+                        SonicPulseEngine.streamResolver.resolveVideo(cp.videoId, VideoQuality.P360)
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -558,8 +632,8 @@ class PlaybackService : MediaSessionService() {
             if (player.currentMediaItem?.mediaId != item.mediaId || !player.playWhenReady) return@launch
             if (player.isPlaying && player.currentPosition > startPos + 250L) return@launch
 
-            // Give network/SABR up to 9s total to advance playback before declaring a stall
-            delay(7_500L)
+            // Give slow networks / cold BotGuard PoToken minting up to 16s total before declaring a stall
+            delay(14_500L)
             if (player.currentMediaItem?.mediaId != item.mediaId || !player.playWhenReady) return@launch
             val advanced = player.currentPosition > startPos + 250L
             if (advanced) return@launch
@@ -567,6 +641,32 @@ class PlaybackService : MediaSessionService() {
             val isStuckBuffering = player.playbackState == Player.STATE_BUFFERING
             val isSilentPlayingStall = player.playbackState == Player.STATE_READY && player.isPlaying
             if (!isStuckBuffering && !isSilentPlayingStall) return@launch
+
+            val activeItem = player.currentMediaItem ?: return@launch
+            if (VideoPlaybackState.isVideoMediaItem(activeItem)) {
+                val targetVid = VideoPlaybackState.extractTargetVideoId(activeItem).orEmpty()
+                val retryKey = "video:$targetVid"
+                val vAttempts = (retryCountByVideoId[retryKey] ?: 0) + 1
+                retryCountByVideoId[retryKey] = vAttempts
+                val failedVideo = activeVideoStreams[targetVid]
+                withContext(Dispatchers.IO) {
+                    streamPool.evict(targetVid)
+                    SonicPulseEngine.streamResolver.reportVideoPlaybackFailure(
+                        videoId = targetVid,
+                        clientName = failedVideo?.clientName,
+                        profileId = failedVideo?.profileId,
+                        httpStatus = null,
+                        isSabrAttestation = failedVideo is ResolvedVideoStream.SabrMerged
+                    )
+                }
+                if (vAttempts <= 2) {
+                    switchCurrentTrackMediaMode(wantVideo = true, userInitiated = false, forceReloadVideo = true)
+                } else {
+                    VideoPlaybackState.postMessage("Video connection slow · switched to audio")
+                    switchCurrentTrackMediaMode(wantVideo = false, userInitiated = false)
+                }
+                return@launch
+            }
 
             Log.w(
                 TAG,
@@ -657,15 +757,29 @@ class PlaybackService : MediaSessionService() {
             val retryKey = "video:$targetVid"
             val vAttempts = (retryCountByVideoId[retryKey] ?: 0) + 1
             retryCountByVideoId[retryKey] = vAttempts
-            streamPool.evict(targetVid)
-            SonicPulseEngine.streamResolver.evictVideo(targetVid)
-            if (vAttempts <= 1) {
-                Log.w(TAG, "Retrying video stream for $targetVid after ${error.errorCodeName}")
-                switchCurrentTrackMediaMode(wantVideo = true, userInitiated = false, forceReloadVideo = true)
-            } else {
-                Log.w(TAG, "Video stream failed for $targetVid; falling back seamlessly to audio")
-                VideoPlaybackState.postMessage("Video stream unavailable · playing audio")
-                switchCurrentTrackMediaMode(wantVideo = false, userInitiated = false)
+            val httpCode = findHttpStatusCode(error)
+            val isSabrAttestation = error.findSabrProtocolException() != null
+            val failedVideo = activeVideoStreams[targetVid]
+
+            serviceScope.launch {
+                streamPool.evict(targetVid)
+                SonicPulseEngine.streamResolver.reportVideoPlaybackFailure(
+                    videoId = targetVid,
+                    clientName = failedVideo?.clientName,
+                    profileId = failedVideo?.profileId,
+                    httpStatus = httpCode,
+                    isSabrAttestation = isSabrAttestation
+                )
+                withContext(Dispatchers.Main) {
+                    if (vAttempts <= 2) {
+                        Log.w(TAG, "Retrying video stream (#$vAttempts) for $targetVid after ${error.errorCodeName}")
+                        switchCurrentTrackMediaMode(wantVideo = true, userInitiated = false, forceReloadVideo = true)
+                    } else {
+                        Log.w(TAG, "Video stream failed for $targetVid; falling back seamlessly to audio")
+                        VideoPlaybackState.postMessage("Video stream unavailable · playing audio")
+                        switchCurrentTrackMediaMode(wantVideo = false, userInitiated = false)
+                    }
+                }
             }
             return
         }
@@ -775,15 +889,18 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun mediaItemToSong(mediaItem: MediaItem): SongItem {
-        val url = mediaItem.mediaId
+        val canonicalId = VideoPlaybackState.canonicalSongId(mediaItem)
         val metadata = mediaItem.mediaMetadata
+        val durSec = metadata.extras?.getLong("originDurationSec", 0L)?.takeIf { it > 0L }
+            ?: metadata.extras?.getLong("durationSec", 0L)
+            ?: 0L
         return SongItem(
-            videoId = SongItem.extractVideoId(url),
+            videoId = canonicalId,
             title = metadata.title?.toString().orEmpty(),
             artist = metadata.artist?.toString().orEmpty().ifBlank { "YouTube Music" },
-            url = SongItem.normalizeUrl(url),
+            url = SongItem.normalizeUrl(canonicalId.ifBlank { mediaItem.mediaId }),
             thumbnailUrl = metadata.artworkUri?.toString(),
-            durationSec = metadata.extras?.getLong("durationSec", 0L) ?: 0L
+            durationSec = durSec
         )
     }
 
@@ -941,8 +1058,7 @@ class PlaybackService : MediaSessionService() {
      * costs nothing (ExoPlayer state must still be read on the application thread).
      */
     private fun updatePersistenceTicker() {
-        val shouldRun = AccountPrefs.resumeLastTrack &&
-            runCatching { player.isPlaying }.getOrDefault(false)
+        val shouldRun = runCatching { player.isPlaying }.getOrDefault(false)
         if (!shouldRun) {
             persistenceJob?.cancel()
             persistenceJob = null
@@ -951,9 +1067,14 @@ class PlaybackService : MediaSessionService() {
         if (persistenceJob?.isActive == true) return
         persistenceJob = serviceScope.launch {
             while (isActive) {
-                delay(2_500L)
+                delay(2_000L)
                 withContext(Dispatchers.Main) {
-                    if (player.isPlaying) persistPlaybackState(full = false)
+                    if (player.isPlaying) {
+                        VideoPlaybackState.livePlaybackPositionMs = player.currentPosition.coerceAtLeast(0L)
+                        if (AccountPrefs.resumeLastTrack) {
+                            persistPlaybackState(full = false)
+                        }
+                    }
                 }
             }
         }
@@ -1000,19 +1121,25 @@ class PlaybackService : MediaSessionService() {
 
     // ---- SONG <-> VIDEO SWITCHING & USER SETTINGS ----
 
+    /**
+     * Updates video resolution constraints WITHOUT disabling [C.TRACK_TYPE_VIDEO].
+     * Never toggling track disablement ensures collapsing Full Player -> Mini Player -> Full Player
+     * keeps the active MediaPeriod and SampleQueue hot with zero reload or rebuffer!
+     */
     private fun updateVideoTrackConstraint(
-        surfaceAttached: Boolean = VideoPlaybackState.surfaceAttached.value,
         quality: VideoQuality = AccountPrefs.videoQuality,
     ) {
-        val disableVideoDecode = VideoPlaybackState.isVideoMode.value && !surfaceAttached
         val builder = player.trackSelectionParameters.buildUpon()
-            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, disableVideoDecode)
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false)
         if (VideoPlaybackState.isVideoMode.value) {
             builder.setMaxVideoSize(quality.maxWidth, quality.maxHeight)
         } else {
             builder.clearVideoSizeConstraints()
         }
-        player.trackSelectionParameters = builder.build()
+        val next = builder.build()
+        if (next != player.trackSelectionParameters) {
+            player.trackSelectionParameters = next
+        }
     }
 
     /**
@@ -1033,11 +1160,15 @@ class PlaybackService : MediaSessionService() {
 
         if (!wantVideo) {
             VideoPlaybackState.setVideoModeFlag(false)
-            updateVideoTrackConstraint(surfaceAttached = VideoPlaybackState.surfaceAttached.value)
+            updateVideoTrackConstraint()
             if (VideoPlaybackState.isVideoMediaItem(initialItem)) {
                 val index = player.currentMediaItemIndex.coerceAtLeast(0)
                 val posMs = runCatching { player.currentPosition }.getOrDefault(0L).coerceAtLeast(0L)
-                val wasPlaying = player.playWhenReady
+                val wasPlaying = if (userInitiated && player.playbackState == Player.STATE_IDLE) {
+                    true
+                } else {
+                    player.playWhenReady
+                }
                 val canonicalUrl = SongItem.normalizeUrl(VideoPlaybackState.canonicalSongId(initialItem))
                 val origDur = initialItem.mediaMetadata.extras?.getLong("originDurationSec", 0L) ?: 0L
                 val restoredMeta = if (origDur > 0L) {
@@ -1054,11 +1185,14 @@ class PlaybackService : MediaSessionService() {
                     .setCustomCacheKey(null)
                     .setMediaMetadata(restoredMeta)
                     .build()
-                swappingMediaModeUntilMs = System.currentTimeMillis() + 650L
+                swappingMediaModeUntilMs = System.currentTimeMillis() + 750L
+                VideoPlaybackState.livePlaybackPositionMs = posMs
                 player.replaceMediaItem(index, audioItem)
                 val maxAudioMs = origDur * 1000L
                 val safeSeek = if (maxAudioMs > 2_000L && posMs >= maxAudioMs - 1_000L) 0L else posMs
-                player.seekTo(index, safeSeek)
+                if (safeSeek > 0L) {
+                    player.seekTo(index, safeSeek)
+                }
                 player.prepare()
                 player.playWhenReady = wasPlaying
             }
@@ -1118,15 +1252,20 @@ class PlaybackService : MediaSessionService() {
             if (stream == null) {
                 withContext(Dispatchers.Main) {
                     VideoPlaybackState.setLoading(false)
+                    val curItem = player.currentMediaItem
                     if (userInitiated) {
-                        VideoPlaybackState.setVideoModeFlag(false)
-                        VideoPlaybackState.postMessage("Could not load video stream · check connection")
+                        VideoPlaybackState.postMessage("Could not load video stream · playing audio")
+                    }
+                    if (userInitiated || VideoPlaybackState.isVideoMediaItem(curItem)) {
+                        switchCurrentTrackMediaMode(wantVideo = false, userInitiated = false)
                     } else {
                         VideoPlaybackState.setActiveVideo(null)
                     }
                 }
                 return@launch
             }
+
+            activeVideoStreams[counterpart.videoId] = stream
 
             withContext(Dispatchers.Main) {
                 if (!VideoPlaybackState.isVideoMode.value) {
@@ -1141,7 +1280,11 @@ class PlaybackService : MediaSessionService() {
 
                 val liveIndex = player.currentMediaItemIndex.coerceAtLeast(0)
                 val livePosMs = runCatching { player.currentPosition }.getOrDefault(0L).coerceAtLeast(0L)
-                val wasPlaying = player.playWhenReady
+                val wasPlaying = if (userInitiated && player.playbackState == Player.STATE_IDLE) {
+                    true
+                } else {
+                    player.playWhenReady
+                }
 
                 val videoDurSec = stream.durationSeconds?.takeIf { it > 0L }
                     ?: counterpart.durationSec.takeIf { it > 0L }
@@ -1173,25 +1316,19 @@ class PlaybackService : MediaSessionService() {
                     )
                 )
                 VideoPlaybackState.setLoading(false)
-                updateVideoTrackConstraint(
-                    surfaceAttached = VideoPlaybackState.surfaceAttached.value,
-                    quality = quality
-                )
+                updateVideoTrackConstraint(quality = quality)
 
-                swappingMediaModeUntilMs = System.currentTimeMillis() + 700L
-                player.replaceMediaItem(liveIndex, videoItem)
                 val maxVideoMs = videoDurSec * 1000L
                 val safeSeek = if (maxVideoMs > 3_000L && livePosMs >= maxVideoMs - 1_500L) 0L else livePosMs
-                player.seekTo(liveIndex, safeSeek)
+                VideoPlaybackState.livePlaybackPositionMs = safeSeek
+
+                swappingMediaModeUntilMs = System.currentTimeMillis() + 800L
+                player.replaceMediaItem(liveIndex, videoItem)
+                if (safeSeek > 0L) {
+                    player.seekTo(liveIndex, safeSeek)
+                }
                 player.prepare()
                 player.playWhenReady = wasPlaying
-
-                // Pre-warm next queue item's video in background for zero-wait Next skipping
-                val nextIdx = liveIndex + 1
-                if (nextIdx in 0 until player.mediaItemCount) {
-                    val nextSong = mediaItemToSong(player.getMediaItemAt(nextIdx))
-                    serviceScope.launch { SonicPulseEngine.prewarmVideo(nextSong, quality) }
-                }
             }
         }
     }
@@ -1219,7 +1356,11 @@ class PlaybackService : MediaSessionService() {
                             userInitiated = false,
                             forceReloadVideo = false
                         )
-                    } else if (VideoPlaybackState.surfaceAttached.value && currentItem != null) {
+                    } else if (VideoPlaybackState.surfaceAttached.value &&
+                        currentItem != null &&
+                        player.playbackState == Player.STATE_READY &&
+                        videoQual == VideoQuality.P360
+                    ) {
                         val song = mediaItemToSong(currentItem)
                         serviceScope.launch { SonicPulseEngine.prewarmVideo(song, videoQual) }
                     }
@@ -1271,6 +1412,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        VideoPlaybackState.registerPlayerSurfaceBinder(null)
         runCatching {
             if (AccountPrefs.resumeLastTrack && player.mediaItemCount > 0) {
                 PlaybackStateStore.capture(player)?.let {
@@ -1280,6 +1422,7 @@ class PlaybackService : MediaSessionService() {
         }
         persistenceJob?.cancel()
         videoSwitchJob?.cancel()
+        backgroundPrefetchJob?.cancel()
         SleepTimerManager.bindPauseAction(null)
         stallWatchdogJob?.cancel()
         watchtimeJob?.cancel()
@@ -1328,10 +1471,11 @@ class PlaybackService : MediaSessionService() {
  * Routes:
  * - Audio streams through ProgressiveMediaSource (64 KB backpressure) / DefaultMediaSourceFactory (HLS).
  * - Pre-resolved `sonicpulse://video/...` items through single-stream MuxedProgressive (360p fast-path),
- *   dual-stream MergingMediaSource (144p..1080p adaptive fMP4/WebM + M4A/Opus), or HLS manifest.
+ *   SABR dual-stream MergingMediaSource (VISIONOS_SABR / WEB_REMIX_SABR), direct AdaptiveMerged, or HLS.
  */
 @OptIn(UnstableApi::class)
 private class SonicPulseMediaSourceFactory(
+    private val appContext: android.content.Context,
     dataSourceFactory: DataSource.Factory,
     private val streamPool: ActiveStreamPool,
 ) : MediaSource.Factory {
@@ -1385,6 +1529,45 @@ private class SonicPulseMediaSourceFactory(
                     customErrorPolicy?.let(factory::setLoadErrorHandlingPolicy)
                     val directItem = mediaItem.buildUpon().setUri(Uri.parse(resolved.track.url)).build()
                     return factory.createMediaSource(directItem)
+                }
+
+                is ResolvedVideoStream.SabrMerged -> {
+                    val vFactory = ProgressiveMediaSource.Factory(
+                        SabrTrackDataSource.Factory(
+                            context = appContext,
+                            stream = resolved,
+                            streamPool = streamPool,
+                            isVideoTrack = true
+                        )
+                    ).setContinueLoadingCheckIntervalBytes(262_144)
+                    val aFactory = ProgressiveMediaSource.Factory(
+                        SabrTrackDataSource.Factory(
+                            context = appContext,
+                            stream = resolved,
+                            streamPool = streamPool,
+                            isVideoTrack = false
+                        )
+                    ).setContinueLoadingCheckIntervalBytes(65_536)
+                    customDrmProvider?.let {
+                        vFactory.setDrmSessionManagerProvider(it)
+                        aFactory.setDrmSessionManagerProvider(it)
+                    }
+                    customErrorPolicy?.let {
+                        vFactory.setLoadErrorHandlingPolicy(it)
+                        aFactory.setLoadErrorHandlingPolicy(it)
+                    }
+                    val vItem = mediaItem.buildUpon()
+                        .setUri(Uri.parse("sonicpulse://sabr-video/${resolved.videoId}"))
+                        .build()
+                    val aItem = mediaItem.buildUpon()
+                        .setUri(Uri.parse("sonicpulse://sabr-audio/${resolved.videoId}"))
+                        .build()
+                    return MergingMediaSource(
+                        /* adjustPeriodTimeOffsets = */ true,
+                        /* clipDurations = */ true,
+                        vFactory.createMediaSource(vItem),
+                        aFactory.createMediaSource(aItem)
+                    )
                 }
 
                 is ResolvedVideoStream.AdaptiveMerged -> {

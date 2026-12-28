@@ -154,6 +154,9 @@ class NowPlayingActivity : AppCompatActivity() {
     private var videoOverlayVisible = true
     private var lastPosterUrl: String? = null
     private var lastShownStatusNonce: Long = 0L
+    private var surfaceAttachFrameSeq: Long = 0L
+    private var hasRenderedFrameOnThisSurface: Boolean = false
+    private var lastActiveVideoToken: String = ""
 
     private var progressJob: Job? = null
     private var sleepTimerJob: Job? = null
@@ -171,7 +174,7 @@ class NowPlayingActivity : AppCompatActivity() {
     private val hideOverlayRunnable = Runnable {
         if (VideoPlaybackState.isVideoMode.value &&
             mediaController?.isPlaying == true &&
-            VideoPlaybackState.activeVideo.value?.firstFrameRendered == true
+            (hasRenderedFrameOnThisSurface || VideoPlaybackState.activeVideo.value?.firstFrameRendered == true)
         ) {
             setVideoOverlayVisibility(visible = false, animate = true)
         }
@@ -185,7 +188,7 @@ class NowPlayingActivity : AppCompatActivity() {
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            setPlayPauseGlyph(isPlaying)
+            syncPlayPauseUi()
             animateArtworkState(isPlaying)
             if (isPlaying) {
                 startProgressLoop()
@@ -199,8 +202,13 @@ class NowPlayingActivity : AppCompatActivity() {
             }
         }
 
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            syncPlayPauseUi()
+        }
+
         override fun onPlaybackStateChanged(playbackState: Int) {
             pbBuffering.visibility = if (playbackState == Player.STATE_BUFFERING) View.VISIBLE else View.GONE
+            syncPlayPauseUi()
             if (playbackState == Player.STATE_READY) {
                 syncMetadata()
                 updateProgress()
@@ -232,6 +240,7 @@ class NowPlayingActivity : AppCompatActivity() {
         }
 
         override fun onRenderedFirstFrame() {
+            hasRenderedFrameOnThisSurface = true
             VideoPlaybackState.markFirstFrameRendered()
             fadeOutVideoPoster()
             scheduleVideoOverlayAutoHide()
@@ -367,7 +376,9 @@ class NowPlayingActivity : AppCompatActivity() {
         super.onStart()
         isInPipUi = isInPictureInPictureMode
         lastShownStatusNonce = VideoPlaybackState.statusMessage.value?.first ?: 0L
-        VideoPlaybackState.setSurfaceAttached(true)
+        surfaceAttachFrameSeq = VideoPlaybackState.renderedFrameSeq.value
+        hasRenderedFrameOnThisSurface = false
+        VideoPlaybackState.attachTextureView(tvVideoSurface)
         tvVideoQualityChip.text = VideoPlaybackState.activeVideo.value?.resolutionLabel
             ?: AccountPrefs.videoQuality.badge
 
@@ -376,7 +387,6 @@ class NowPlayingActivity : AppCompatActivity() {
         controllerFuture?.addListener({
             val controller = runCatching { controllerFuture?.get() }.getOrNull() ?: return@addListener
             mediaController = controller
-            controller.setVideoTextureView(tvVideoSurface)
             controller.addListener(playerListener)
             syncAll()
         }, ContextCompat.getMainExecutor(this))
@@ -395,6 +405,15 @@ class NowPlayingActivity : AppCompatActivity() {
             launch {
                 VideoPlaybackState.activeVideo.collectLatest { info ->
                     renderActiveVideoInfo(info)
+                }
+            }
+            launch {
+                VideoPlaybackState.renderedFrameSeq.collectLatest { seq ->
+                    if (seq > surfaceAttachFrameSeq) {
+                        hasRenderedFrameOnThisSurface = true
+                        fadeOutVideoPoster()
+                        scheduleVideoOverlayAutoHide()
+                    }
                 }
             }
             launch {
@@ -429,11 +448,8 @@ class NowPlayingActivity : AppCompatActivity() {
         progressJob?.cancel()
         sleepTimerJob?.cancel()
         videoStateJob?.cancel()
-        VideoPlaybackState.setSurfaceAttached(false)
-        mediaController?.let { controller ->
-            runCatching { controller.clearVideoTextureView(tvVideoSurface) }
-            controller.removeListener(playerListener)
-        }
+        VideoPlaybackState.detachTextureView(tvVideoSurface)
+        mediaController?.removeListener(playerListener)
         mediaController = null
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controllerFuture = null
@@ -484,7 +500,8 @@ class NowPlayingActivity : AppCompatActivity() {
             bounceView(it)
             val item = mediaController?.currentMediaItem ?: return@setOnClickListener
             val title = item.mediaMetadata.title?.toString().orEmpty()
-            val url = SongItem.normalizeUrl(item.mediaId)
+            val canonicalId = VideoPlaybackState.canonicalSongId(item)
+            val url = SongItem.normalizeUrl(canonicalId.ifBlank { item.mediaId })
             val shareIntent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
                 putExtra(Intent.EXTRA_SUBJECT, title)
@@ -495,16 +512,7 @@ class NowPlayingActivity : AppCompatActivity() {
 
         btnFavorite.setOnClickListener {
             bounceView(it)
-            val item = mediaController?.currentMediaItem ?: return@setOnClickListener
-            val md = item.mediaMetadata
-            val song = SongItem(
-                videoId = SongItem.extractVideoId(item.mediaId),
-                title = md.title?.toString().orEmpty(),
-                artist = md.artist?.toString().orEmpty(),
-                url = SongItem.normalizeUrl(item.mediaId),
-                thumbnailUrl = md.artworkUri?.toString(),
-                durationSec = md.extras?.getLong("durationSec", 0L) ?: 0L
-            )
+            val song = currentSong() ?: return@setOnClickListener
             lifecycleScope.launch {
                 isCurrentFav = withContext(Dispatchers.IO) { libraryDb.toggleFavorite(song) }
                 updateFavoriteIcon()
@@ -519,7 +527,13 @@ class NowPlayingActivity : AppCompatActivity() {
         btnPlayPause.setOnClickListener {
             bounceView(it, scale = 0.93f)
             val c = mediaController ?: return@setOnClickListener
-            if (c.isPlaying) c.pause() else c.play()
+            if (c.isPlaying || (c.playWhenReady && c.playbackState == Player.STATE_BUFFERING)) {
+                c.pause()
+            } else {
+                if (c.playbackState == Player.STATE_IDLE) c.prepare()
+                if (c.playbackState == Player.STATE_ENDED) c.seekToDefaultPosition()
+                c.play()
+            }
         }
 
         btnPrev.setOnClickListener {
@@ -596,7 +610,8 @@ class NowPlayingActivity : AppCompatActivity() {
             return
         }
         if (wantVideo) {
-            mediaController?.setVideoTextureView(tvVideoSurface)
+            hasRenderedFrameOnThisSurface = false
+            VideoPlaybackState.attachTextureView(tvVideoSurface)
         } else if (isVideoFullscreen) {
             setVideoFullscreen(false)
         }
@@ -663,7 +678,7 @@ class NowPlayingActivity : AppCompatActivity() {
 
         val showVideoStage = videoMode && (info != null || !loading)
         if (showVideoStage) {
-            mediaController?.setVideoTextureView(tvVideoSurface)
+            VideoPlaybackState.attachTextureView(tvVideoSurface)
             artworkContainer.visibility = View.GONE
             if (videoContainer.visibility != View.VISIBLE) {
                 videoContainer.visibility = View.VISIBLE
@@ -686,11 +701,20 @@ class NowPlayingActivity : AppCompatActivity() {
         if (info == null) {
             tvVideoQualityChip.text = AccountPrefs.videoQuality.badge
             lastPosterUrl = null
+            lastActiveVideoToken = ""
+            hasRenderedFrameOnThisSurface = false
             return
+        }
+        val token = "${info.playingVideoId}:${info.quality.name}"
+        if (token != lastActiveVideoToken || !info.firstFrameRendered) {
+            lastActiveVideoToken = token
+            if (!info.firstFrameRendered) {
+                hasRenderedFrameOnThisSurface = false
+            }
         }
         tvVideoQualityChip.text = info.resolutionLabel
         val poster = info.posterUrl ?: lastArtUrl
-        if (!info.firstFrameRendered) {
+        if (!hasRenderedFrameOnThisSurface) {
             ivVideoPoster.animate().cancel()
             ivVideoPoster.alpha = 1f
             ivVideoPoster.visibility = View.VISIBLE
@@ -713,9 +737,9 @@ class NowPlayingActivity : AppCompatActivity() {
         }
         ivVideoPoster.animate()
             .alpha(0f)
-            .setDuration(170L)
+            .setDuration(140L)
             .withEndAction {
-                if (VideoPlaybackState.activeVideo.value?.firstFrameRendered == true) {
+                if (hasRenderedFrameOnThisSurface) {
                     ivVideoPoster.visibility = View.GONE
                 }
             }
@@ -976,6 +1000,12 @@ class NowPlayingActivity : AppCompatActivity() {
         tvPlayPauseLabel.text = if (isPlaying) "Pause" else "Play"
     }
 
+    private fun syncPlayPauseUi() {
+        val c = mediaController
+        val showPause = c != null && (c.isPlaying || (c.playWhenReady && c.playbackState == Player.STATE_BUFFERING))
+        setPlayPauseGlyph(showPause)
+    }
+
     /**
      * Paints one of the round toggles. On means filled with the artwork accent and a dark glyph -
      * the reference's state is legible at a glance precisely because the disc itself changes, not
@@ -1023,7 +1053,7 @@ class NowPlayingActivity : AppCompatActivity() {
     private fun syncAll() {
         val c = mediaController ?: return
         syncMetadata()
-        setPlayPauseGlyph(c.isPlaying)
+        syncPlayPauseUi()
         animateArtworkState(c.isPlaying)
         pbBuffering.visibility = if (c.playbackState == Player.STATE_BUFFERING) View.VISIBLE else View.GONE
         updateRepeatUi(c.repeatMode)
@@ -1062,13 +1092,25 @@ class NowPlayingActivity : AppCompatActivity() {
             tvLiveLyricLine.visibility = View.GONE
             liveLyricsJob?.cancel()
             if (canonicalId.isNotBlank()) {
-                liveLyricsJob = lifecycleScope.launch {
-                    val res = runCatching { SonicPulseEngine.getLyrics(canonicalId) }.getOrNull()
-                    if (canonicalId == loadedLyricsSongId) {
-                        currentLyrics = res
-                        if (res != null && res.isSynced && res.lines.isNotEmpty()) {
-                            tvLiveLyricLine.setTextColor(ambientAccent)
-                            updateLiveLyric(mediaController?.currentPosition ?: 0L)
+                val cached = SonicPulseEngine.peekCachedLyrics(canonicalId)
+                if (cached != null) {
+                    currentLyrics = cached
+                    if (cached.isSynced && cached.lines.isNotEmpty()) {
+                        tvLiveLyricLine.setTextColor(ambientAccent)
+                        updateLiveLyric(mediaController?.currentPosition ?: 0L)
+                    }
+                } else {
+                    liveLyricsJob = lifecycleScope.launch {
+                        if (mediaController?.playbackState == Player.STATE_BUFFERING) {
+                            delay(1_400L)
+                        }
+                        val res = runCatching { SonicPulseEngine.getLyrics(canonicalId) }.getOrNull()
+                        if (canonicalId == loadedLyricsSongId) {
+                            currentLyrics = res
+                            if (res != null && res.isSynced && res.lines.isNotEmpty()) {
+                                tvLiveLyricLine.setTextColor(ambientAccent)
+                                updateLiveLyric(mediaController?.currentPosition ?: 0L)
+                            }
                         }
                     }
                 }
@@ -1449,13 +1491,16 @@ class NowPlayingActivity : AppCompatActivity() {
     private fun currentSong(): SongItem? {
         val item = mediaController?.currentMediaItem ?: return null
         val metadata = item.mediaMetadata
+        val canonicalId = com.sonicpulse.music.player.VideoPlaybackState.canonicalSongId(item)
+            .ifBlank { SongItem.extractVideoId(item.mediaId) }
+        val originDur = metadata.extras?.getLong("originDurationSec", 0L)?.takeIf { it > 0L }
         return SongItem(
-            videoId = SongItem.extractVideoId(item.mediaId),
+            videoId = canonicalId,
             title = metadata.title?.toString().orEmpty(),
             artist = metadata.artist?.toString().orEmpty(),
-            url = SongItem.normalizeUrl(item.mediaId),
+            url = SongItem.normalizeUrl(canonicalId),
             thumbnailUrl = metadata.artworkUri?.toString(),
-            durationSec = metadata.extras?.getLong("durationSec", 0L) ?: 0L
+            durationSec = originDur ?: (metadata.extras?.getLong("durationSec", 0L) ?: 0L)
         )
     }
 
