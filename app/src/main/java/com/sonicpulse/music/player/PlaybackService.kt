@@ -13,7 +13,10 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.TrackSelectionParameters
+import androidx.media3.exoplayer.source.ForwardingTimeline
+import androidx.media3.exoplayer.source.WrappingMediaSource
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
@@ -146,8 +149,8 @@ class PlaybackService : MediaSessionService() {
         // Keep startup latency low while requiring a few seconds of reserve before resuming from a stall.
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 30_000,
-                /* maxBufferMs = */ 60_000,
+                /* minBufferMs = */ 20_000,
+                /* maxBufferMs = */ 40_000,
                 /* bufferForPlaybackMs = */ 150,
                 /* bufferForPlaybackAfterRebufferMs = */ 1_000
             )
@@ -303,12 +306,21 @@ class PlaybackService : MediaSessionService() {
                 // If Video Mode is active, immediately switch the newly selected track into Video
                 // Mode (even while collapsed to Mini Player!) so expanding Full Player later is 0ms.
                 // All non-essential prefetches wait until STATE_READY so current playback has 100% bandwidth.
-                if (mediaItem != null &&
-                    VideoPlaybackState.isVideoMode.value &&
-                    !VideoPlaybackState.isVideoMediaItem(mediaItem)
-                ) {
-                    switchCurrentTrackMediaMode(wantVideo = true, userInitiated = false)
+                if (mediaItem != null) {
+                    val isVideoItem = VideoPlaybackState.isVideoMediaItem(mediaItem)
+                    if (VideoPlaybackState.isVideoMode.value) {
+                        if (!isVideoItem ||
+                            VideoPlaybackState.activeVideo.value?.songVideoId !=
+                            VideoPlaybackState.canonicalSongId(mediaItem) ||
+                            VideoPlaybackState.extractQuality(mediaItem) != AccountPrefs.videoQuality
+                        ) {
+                            switchCurrentTrackMediaMode(wantVideo = true, userInitiated = false)
+                        }
+                    } else if (isVideoItem) {
+                        switchCurrentTrackMediaMode(wantVideo = false, userInitiated = false)
+                    }
                 }
+                releaseIdleStreams()
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -1197,6 +1209,7 @@ class PlaybackService : MediaSessionService() {
                 }
                 player.prepare()
                 player.playWhenReady = wasPlaying
+                releaseIdleStreams()
             }
             if (!SoundState.active && AccountPrefs.audioOffloadFailedBuild != Build.FINGERPRINT) {
                 applyAudioOffload(true)
@@ -1206,6 +1219,16 @@ class PlaybackService : MediaSessionService() {
 
         // Switching TO Video mode (or hot-swapping VideoQuality while already in Video mode)
         VideoPlaybackState.setVideoModeFlag(true)
+        if (!forceReloadVideo &&
+            VideoPlaybackState.isVideoMediaItem(initialItem) &&
+            VideoPlaybackState.extractQuality(initialItem) == AccountPrefs.videoQuality &&
+            VideoPlaybackState.activeVideo.value?.songVideoId ==
+            VideoPlaybackState.canonicalSongId(initialItem) &&
+            player.playbackState != Player.STATE_IDLE
+        ) {
+            VideoPlaybackState.setLoading(false)
+            return
+        }
         if (offloadEnabled) {
             applyAudioOffload(false)
         }
@@ -1331,6 +1354,35 @@ class PlaybackService : MediaSessionService() {
                 }
                 player.prepare()
                 player.playWhenReady = wasPlaying
+                releaseIdleStreams()
+            }
+        }
+    }
+
+    /** Closes pooled streams other than the current item's and the next one's. */
+    private fun releaseIdleStreams() {
+        val current = player.currentMediaItem ?: return
+        val nextIndex = player.nextMediaItemIndex
+        val next = if (nextIndex != C.INDEX_UNSET) player.getMediaItemAt(nextIndex) else null
+        val nextIds = listOfNotNull(
+            next?.let { VideoPlaybackState.canonicalSongId(it) },
+            VideoPlaybackState.extractTargetVideoId(next),
+        ).filter { it.isNotBlank() }
+
+        val target = VideoPlaybackState.extractTargetVideoId(current)
+        val quality = VideoPlaybackState.extractQuality(current).name
+        val songId = VideoPlaybackState.canonicalSongId(current)
+        streamPool.retain { key ->
+            val parts = key.split(':')
+            val id = if (parts.size > 1) parts[1] else key
+            when {
+                id in nextIds -> true
+                target != null -> (id == target && parts.size > 2 && parts.last() == quality) ||
+                    // A video item with no resolved stream is playing its audio fallback.
+                    (key == songId && SonicPulseEngine.streamResolver.peekResolvedVideo(
+                        target, VideoPlaybackState.extractQuality(current)
+                    ) == null)
+                else -> id == songId && (parts.size == 1 || parts[0] == "cache" || parts[0] == "download")
             }
         }
     }
@@ -1470,6 +1522,39 @@ class PlaybackService : MediaSessionService() {
 }
 
 /**
+ * The video routes load from a different URL than the queued item. Without this wrapper the player
+ * reports that internal URL as the current item, so [VideoPlaybackState.isVideoMediaItem] is false
+ * while video plays: returning to the full player reloads the stream and Song mode never leaves it.
+ */
+@OptIn(UnstableApi::class)
+private class TaggedMediaSource(
+    source: MediaSource,
+    private val original: MediaItem,
+) : WrappingMediaSource(source) {
+    override fun getMediaItem(): MediaItem = original
+
+    override fun canUpdateMediaItem(mediaItem: MediaItem): Boolean = false
+
+    override fun getInitialTimeline(): Timeline? = super.getInitialTimeline()?.let(::tag)
+
+    override fun onChildSourceInfoRefreshed(newTimeline: Timeline) {
+        refreshSourceInfo(tag(newTimeline))
+    }
+
+    private fun tag(timeline: Timeline): Timeline = object : ForwardingTimeline(timeline) {
+        override fun getWindow(
+            windowIndex: Int,
+            window: Timeline.Window,
+            defaultPositionProjectionUs: Long,
+        ): Timeline.Window {
+            super.getWindow(windowIndex, window, defaultPositionProjectionUs)
+            window.mediaItem = original
+            return window
+        }
+    }
+}
+
+/**
  * Routes:
  * - Audio streams through ProgressiveMediaSource (64 KB backpressure) / DefaultMediaSourceFactory (HLS).
  * - Pre-resolved `sonicpulse://video/...` items through single-stream MuxedProgressive (360p fast-path),
@@ -1530,7 +1615,7 @@ private class SonicPulseMediaSourceFactory(
                     customDrmProvider?.let(factory::setDrmSessionManagerProvider)
                     customErrorPolicy?.let(factory::setLoadErrorHandlingPolicy)
                     val directItem = mediaItem.buildUpon().setUri(Uri.parse(resolved.track.url)).build()
-                    return factory.createMediaSource(directItem)
+                    return TaggedMediaSource(factory.createMediaSource(directItem), mediaItem)
                 }
 
                 is ResolvedVideoStream.SabrMerged -> {
@@ -1564,11 +1649,14 @@ private class SonicPulseMediaSourceFactory(
                     val aItem = mediaItem.buildUpon()
                         .setUri(Uri.parse("sonicpulse://sabr-audio/${resolved.videoId}"))
                         .build()
-                    return MergingMediaSource(
-                        /* adjustPeriodTimeOffsets = */ true,
-                        /* clipDurations = */ true,
-                        vFactory.createMediaSource(vItem),
-                        aFactory.createMediaSource(aItem)
+                    return TaggedMediaSource(
+                        MergingMediaSource(
+                            /* adjustPeriodTimeOffsets = */ true,
+                            /* clipDurations = */ true,
+                            vFactory.createMediaSource(vItem),
+                            aFactory.createMediaSource(aItem)
+                        ),
+                        mediaItem
                     )
                 }
 
@@ -1599,11 +1687,14 @@ private class SonicPulseMediaSourceFactory(
                     }
                     val vItem = mediaItem.buildUpon().setUri(Uri.parse(resolved.videoTrack.url)).build()
                     val aItem = mediaItem.buildUpon().setUri(Uri.parse(resolved.audioTrack.url)).build()
-                    return MergingMediaSource(
-                        /* adjustPeriodTimeOffsets = */ true,
-                        /* clipDurations = */ true,
-                        vFactory.createMediaSource(vItem),
-                        aFactory.createMediaSource(aItem)
+                    return TaggedMediaSource(
+                        MergingMediaSource(
+                            /* adjustPeriodTimeOffsets = */ true,
+                            /* clipDurations = */ true,
+                            vFactory.createMediaSource(vItem),
+                            aFactory.createMediaSource(aItem)
+                        ),
+                        mediaItem
                     )
                 }
 
@@ -1617,7 +1708,7 @@ private class SonicPulseMediaSourceFactory(
                         .setUri(Uri.parse(resolved.hlsUrl))
                         .setMimeType(MimeTypes.APPLICATION_M3U8)
                         .build()
-                    return hlsFactory.createMediaSource(hlsItem)
+                    return TaggedMediaSource(hlsFactory.createMediaSource(hlsItem), mediaItem)
                 }
 
                 null -> {

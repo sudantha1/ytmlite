@@ -65,6 +65,14 @@ class ActiveStreamPool {
         }
     }
 
+    fun retain(keep: (String) -> Boolean) {
+        synchronized(lock) {
+            entries.keys.filterNot(keep).forEach { key ->
+                entries.remove(key)?.let { runCatching { it.close() } }
+            }
+        }
+    }
+
     fun closeAll() {
         synchronized(lock) {
             entries.values.forEach { runCatching { it.close() } }
