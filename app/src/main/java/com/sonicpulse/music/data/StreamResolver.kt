@@ -721,7 +721,7 @@ class StreamResolver(
     ): ResolvedVideoStream? {
         return try {
             val responseText = withTimeoutOrNull(CLIENT_VIDEO_ATTEMPT_TIMEOUT_MS) {
-                innerTube.player(client, videoId, setLogin = client.loginSupported && AccountPrefs.isLoggedIn())
+                innerTube.player(client, videoId)
                     .bodyAsTextLimited(4 * 1024 * 1024)
             } ?: return null
 

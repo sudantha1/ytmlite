@@ -1262,7 +1262,7 @@ object SonicPulseEngine {
         // Stage 4: Check if songId itself is a real non-Topic video rather than a static Art Track
         if (primaryVideoType != "MUSIC_VIDEO_TYPE_ATV") {
             val selfPlayable = runCatching {
-                val resp = innerTube.player(YouTubeClient.ANDROID_VR_NO_AUTH, songId, setLogin = false)
+                val resp = innerTube.player(YouTubeClient.ANDROID_VR_NO_AUTH, songId)
                     .bodyAsTextLimited(2 * 1024 * 1024)
                 val details = NetworkClient.sharedJson.parseToJsonElement(resp).jsonObject["videoDetails"] as? JsonObject
                 if (details != null && !isStaticArtTrackDetails(details)) {
