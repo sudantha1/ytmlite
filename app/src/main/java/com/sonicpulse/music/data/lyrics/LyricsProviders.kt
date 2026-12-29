@@ -3,6 +3,7 @@ package com.sonicpulse.music.data.lyrics
 import android.util.Base64
 import com.sonicpulse.music.data.NetworkClient
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -27,6 +28,7 @@ data class LyricsQuery(
 /** Sources, listed in their default priority order. */
 enum class LyricsSource(val label: String, val info: String) {
     LRCRED("lrc.red", "Word by word"),
+    LYRICSPLUS("LyricsPlus", "Word by word, open source aggregator"),
     LRCLIB("LrcLib", "Large open library"),
     BETTERLYRICS("BetterLyrics", "Word by word"),
     UNISON("Unison", "Community lyrics"),
@@ -35,6 +37,8 @@ enum class LyricsSource(val label: String, val info: String) {
     SIMPMUSIC("SimpMusic", "Music videos only"),
     CAPTIONS("YouTube captions", "Subtitles of the video"),
     YOUTUBE("YouTube Music", "Official lyrics"),
+    NETEASE("NetEase", "Huge synced catalogue"),
+    LYRICSOVH("Lyrics.ovh", "Plain text fallback"),
 }
 
 /** HTTP lookups for the third-party sources. YouTube sources live in SonicPulseEngine. */
@@ -85,7 +89,15 @@ object LyricsHttp {
     private fun JSONArray?.objects(): List<JSONObject> =
         if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }
 
+    /** Uploads are often titled "Artist - Song", so that split is tried when the first lookup is empty. */
     suspend fun fetch(source: LyricsSource, q: LyricsQuery): LyricsResult? {
+        lookup(source, q)?.let { return it }
+        val parts = LyricsParsers.cleanTitle(q.title).split(Regex("""\s+[-–—]\s+"""), limit = 2)
+        if (parts.size < 2 || source == LyricsSource.LIMUSIC || source == LyricsSource.SIMPMUSIC) return null
+        return lookup(source, q.copy(title = parts[1], artist = parts[0]))
+    }
+
+    private suspend fun lookup(source: LyricsSource, q: LyricsQuery): LyricsResult? {
         val title = LyricsParsers.cleanTitle(q.title)
         val artist = LyricsParsers.cleanArtist(q.artist)
         return when (source) {
@@ -96,15 +108,20 @@ object LyricsHttp {
             LyricsSource.LIMUSIC -> limusic(q)
             LyricsSource.KUGOU -> kuGou(q, title, artist)
             LyricsSource.SIMPMUSIC -> simpMusic(q)
+            LyricsSource.LYRICSPLUS -> lyricsPlus(q, title, artist)
+            LyricsSource.NETEASE -> netEase(q, title, artist)
+            LyricsSource.LYRICSOVH -> lyricsOvh(title, artist)
             LyricsSource.CAPTIONS, LyricsSource.YOUTUBE -> null
         }
     }
 
     private suspend fun lrcLib(q: LyricsQuery, title: String, artist: String): LyricsResult? {
-        val body = get(
-            url("https://lrclib.net/api/search", "track_name" to title, "artist_name" to artist)
-        ) ?: return null
-        val best = JSONArray(body).objects()
+        return lrcLibSearch(q, url("https://lrclib.net/api/search", "track_name" to title, "artist_name" to artist))
+            ?: lrcLibSearch(q, url("https://lrclib.net/api/search", "q" to "$title $artist".trim()))
+    }
+
+    private suspend fun lrcLibSearch(q: LyricsQuery, address: String): LyricsResult? {
+        val best = JSONArray(get(address) ?: return null).objects()
             .filter {
                 !it.optBoolean("instrumental") && LyricsParsers.matches(
                     q.title, q.artist, q.durationSec,
@@ -241,5 +258,82 @@ object LyricsHttp {
             .minByOrNull { abs(it.optLong("durationSeconds") - q.durationSec) } ?: return null
         val raw = best.str("richSyncLyrics").ifEmpty { best.str("syncedLyrics") }
         return LyricsParsers.lrc(raw, LyricsSource.SIMPMUSIC.label)
+    }
+
+    private suspend fun lyricsPlus(q: LyricsQuery, title: String, artist: String): LyricsResult? {
+        if (artist.isBlank()) return null
+        val mirrors = listOf(
+            "https://lyricsplus.prjktla.workers.dev",
+            "https://lyricsplus.binimum.org",
+            "https://lyricsplus-seven.vercel.app",
+        )
+        for (mirror in mirrors) {
+            val body = try {
+                withTimeoutOrNull(4_000L) {
+                    get(
+                        url(
+                            "$mirror/v2/lyrics/get",
+                            "title" to title,
+                            "artist" to artist,
+                            "duration" to q.durationSec.takeIf { it > 0 }?.toString().orEmpty()
+                        )
+                    )
+                }
+            } catch (e: IOException) {
+                null
+            } ?: continue
+            parseLyricsPlus(JSONObject(body))?.let { return it }
+        }
+        return null
+    }
+
+    private fun parseLyricsPlus(root: JSONObject): LyricsResult? {
+        val wordTimed = !root.str("type").equals("Line", ignoreCase = true)
+        val lines = root.optJSONArray("lyrics").objects().map { line ->
+            val start = line.optLong("time")
+            val syllables = line.optJSONArray("syllabus").objects()
+            val words = if (!wordTimed) emptyList() else syllables.mapNotNull {
+                val raw = it.optString("text")
+                if (raw.isBlank()) return@mapNotNull null
+                val from = it.optLong("time")
+                LyricWord(from, from + it.optLong("duration"), raw.trim(), raw.last().isWhitespace())
+            }
+            val text = line.str("text").ifEmpty {
+                words.joinToString("") { it.text + if (it.spaceAfter) " " else "" }.trim()
+            }
+            LyricLine(text, start, start + line.optLong("duration"), words)
+        }
+        if (lines.none { it.startMs > 0L }) {
+            return LyricsParsers.plain(lines.joinToString("\n") { it.text }, LyricsSource.LYRICSPLUS.label)
+        }
+        return LyricsParsers.finish(lines, LyricsSource.LYRICSPLUS.label)
+    }
+
+    private suspend fun netEase(q: LyricsQuery, title: String, artist: String): LyricsResult? {
+        val search = get(
+            url("https://music.163.com/api/search/get", "s" to "$title $artist".trim(), "type" to "1", "limit" to "10")
+        ) ?: return null
+        val hit = JSONObject(search).optJSONObject("result")?.optJSONArray("songs").objects()
+            .filter { song ->
+                val singers = song.optJSONArray("artists").objects().joinToString(", ") { it.str("name") }
+                LyricsParsers.matches(
+                    q.title, q.artist, q.durationSec,
+                    song.str("name"), singers, song.optLong("duration") / 1000
+                )
+            }
+            .minByOrNull { abs(it.optLong("duration") / 1000 - q.durationSec) } ?: return null
+        val body = get(
+            url("https://music.163.com/api/song/lyric", "id" to hit.str("id"), "lv" to "1", "kv" to "1", "tv" to "-1")
+        ) ?: return null
+        val lrc = JSONObject(body).optJSONObject("lrc")?.str("lyric").orEmpty()
+        return LyricsParsers.lrc(lrc, LyricsSource.NETEASE.label)
+    }
+
+    private suspend fun lyricsOvh(title: String, artist: String): LyricsResult? {
+        if (artist.isBlank()) return null
+        val address = "https://api.lyrics.ovh/v1".toHttpUrl().newBuilder()
+            .addPathSegment(artist).addPathSegment(title).build().toString()
+        val body = get(address) ?: return null
+        return LyricsParsers.plain(JSONObject(body).str("lyrics"), LyricsSource.LYRICSOVH.label)
     }
 }

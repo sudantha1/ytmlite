@@ -22,7 +22,7 @@ import java.util.concurrent.ConcurrentHashMap
 object LyricsRepository {
 
     private const val TAG = "Lyrics"
-    private const val TIMEOUT_MS = 10_000L
+    private const val TIMEOUT_MS = 14_000L
     private const val MISS_TTL_MS = 10L * 60_000L
     private const val MAX_FILES = 300
 

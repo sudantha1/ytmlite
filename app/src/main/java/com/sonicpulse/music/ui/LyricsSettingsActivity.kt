@@ -2,10 +2,10 @@ package com.sonicpulse.music.ui
 
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -25,6 +25,9 @@ class LyricsSettingsActivity : AppCompatActivity() {
 
     private lateinit var content: LinearLayout
 
+    /** The rounded card that new rows are added to. */
+    private lateinit var card: LinearLayout
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
@@ -35,90 +38,154 @@ class LyricsSettingsActivity : AppCompatActivity() {
         LyricsRepository.init(this)
         content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(16), dp(20), dp(32))
+            setPadding(dp(16), dp(8), dp(16), dp(32))
         }
-        val scroll = ScrollView(this).apply {
+        val scroll = ScrollView(this).apply { addView(content) }
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             setBackgroundColor(getColor(R.color.bg_dark))
-            clipToPadding = false
-            addView(content)
+            addView(scroll, LinearLayout.LayoutParams(-1, -1))
         }
-        ViewCompat.setOnApplyWindowInsetsListener(scroll) { view, insets ->
+        // Padding the root keeps the list clear of the status and navigation bars while scrolling.
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            view.setPadding(0, bars.top, 0, bars.bottom)
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             insets
         }
-        setContentView(scroll)
+        setContentView(root)
         render()
     }
 
     private fun render() {
         content.removeAllViews()
-        header("Lyrics settings", 22f)
+        titleBar()
 
-        header("Display", 15f)
-        toggle("Prefer word-by-word sync", "Highlight each word when a source has it", LyricsSettings.preferWordSync) {
+        section("Behaviour")
+        toggle("Word-by-word sync", "Highlight each word when a source has it", LyricsSettings.preferWordSync) {
             LyricsSettings.preferWordSync = it
         }
-        toggle("Show current line on player", null, LyricsSettings.showOnPlayer) { LyricsSettings.showOnPlayer = it }
-        toggle("Auto scroll", null, LyricsSettings.autoScroll) { LyricsSettings.autoScroll = it }
-        toggle("Tap a line to seek", null, LyricsSettings.tapToSeek) { LyricsSettings.tapToSeek = it }
+        toggle("Line on player", "Show the current line under the artwork", LyricsSettings.showOnPlayer) {
+            LyricsSettings.showOnPlayer = it
+        }
+        toggle("Auto scroll", "Follow the song", LyricsSettings.autoScroll) { LyricsSettings.autoScroll = it }
+        toggle("Tap to seek", "Tap a line to jump there", LyricsSettings.tapToSeek) { LyricsSettings.tapToSeek = it }
         toggle("Keep screen on", "While the lyrics are open", LyricsSettings.keepScreenOn) {
             LyricsSettings.keepScreenOn = it
         }
-        toggle("Centre the text", null, LyricsSettings.centered) { LyricsSettings.centered = it }
+
+        section("Appearance")
+        toggle("Centre the text", null, LyricsSettings.centered) {
+            LyricsSettings.centered = it
+            render()
+        }
         stepper("Text size", "${LyricsSettings.textSizeSp}") { LyricsSettings.textSizeSp += it * 2 }
         stepper("Line spacing", "${LyricsSettings.lineGapDp}") { LyricsSettings.lineGapDp += it * 2 }
-        stepper("Timing offset (all songs)", "%+.1fs".format(LyricsSettings.globalOffsetMs / 1000f)) {
+        add(TextView(this).apply {
+            text = "The quick brown fox\nජීවිතය ලස්සනයි"
+            textSize = LyricsSettings.textSizeSp.toFloat()
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(getColor(R.color.text_primary))
+            gravity = if (LyricsSettings.centered) Gravity.CENTER_HORIZONTAL else Gravity.START
+            setLineSpacing(dp(LyricsSettings.lineGapDp) * 2f, 1f)
+            setPadding(dp(16), dp(12), dp(16), dp(16))
+        })
+
+        section("Timing")
+        stepper("Offset for all songs", "%+.1fs".format(LyricsSettings.globalOffsetMs / 1000f)) {
             LyricsSettings.globalOffsetMs += it * 100
         }
         note("A positive offset shows lyrics earlier.")
 
-        header("Sources (top is tried first)", 15f)
+        section("Sources")
+        note("All enabled sources are asked at once. When two answer equally well, the higher one wins.")
         val order = LyricsSettings.order
+        fun move(from: Int, to: Int) {
+            if (to !in order.indices) return
+            LyricsSettings.order = order.toMutableList().apply { add(to, removeAt(from)) }
+            render()
+        }
         order.forEachIndexed { index, source ->
             val row = row()
+            row.addView(TextView(this).apply {
+                text = "${index + 1}"
+                textSize = 13f
+                gravity = Gravity.CENTER
+                setTextColor(getColor(R.color.text_secondary))
+            }, LinearLayout.LayoutParams(dp(24), -2))
             row.addView(label(source.label, source.info), LinearLayout.LayoutParams(0, -2, 1f))
-            row.addView(button("▲") {
-                if (index > 0) {
-                    LyricsSettings.order = order.toMutableList().apply { add(index - 1, removeAt(index)) }
-                    render()
-                }
-            })
+            row.addView(button("▲") { move(index, index - 1) })
+            row.addView(button("▼") { move(index, index + 1) })
             row.addView(MaterialSwitch(this).apply {
                 isChecked = LyricsSettings.isEnabled(source)
                 setOnCheckedChangeListener { _, checked -> LyricsSettings.setEnabled(source, checked) }
             })
-            content.addView(row)
+            add(row)
         }
 
-        header("Storage", 15f)
-        content.addView(button("Clear saved lyrics") {
-            LyricsRepository.clear()
-            Toast.makeText(this, "Saved lyrics cleared", Toast.LENGTH_SHORT).show()
+        section("Storage")
+        add(row().apply {
+            addView(label("Clear saved lyrics", "They are downloaded again next time"), LinearLayout.LayoutParams(0, -2, 1f))
+            setOnClickListener {
+                LyricsRepository.clear()
+                Toast.makeText(context, "Saved lyrics cleared", Toast.LENGTH_SHORT).show()
+            }
         })
     }
 
-    private fun header(text: String, size: Float) {
-        content.addView(TextView(this).apply {
-            this.text = text
-            textSize = size
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(getColor(R.color.text_primary))
-            setPadding(0, dp(16), 0, dp(6))
+    private fun titleBar() {
+        content.addView(LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(8), 0, dp(4))
+            addView(button("‹") { finish() }.apply { textSize = 24f }, LinearLayout.LayoutParams(dp(42), dp(42)))
+            addView(TextView(context).apply {
+                text = "Lyrics"
+                textSize = 24f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(getColor(R.color.text_primary))
+                setPadding(dp(14), 0, 0, 0)
+            })
         })
+    }
+
+    private fun section(title: String) {
+        content.addView(TextView(this).apply {
+            text = title.uppercase()
+            textSize = 12f
+            letterSpacing = 0.08f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(getColor(R.color.text_secondary))
+            setPadding(dp(6), dp(22), 0, dp(8))
+        })
+        card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(0x14FFFFFF, 22)
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        content.addView(card)
+    }
+
+    private fun add(view: View) {
+        card.addView(view)
+    }
+
+    private fun rounded(color: Int, radius: Int) = GradientDrawable().apply {
+        cornerRadius = dp(radius).toFloat()
+        setColor(color)
     }
 
     private fun note(text: String) {
-        content.addView(TextView(this).apply {
+        add(TextView(this).apply {
             this.text = text
             textSize = 12f
             setTextColor(getColor(R.color.text_secondary))
+            setPadding(dp(16), dp(6), dp(16), dp(10))
         })
     }
 
     private fun row() = LinearLayout(this).apply {
         gravity = Gravity.CENTER_VERTICAL
-        setPadding(0, dp(8), 0, dp(8))
+        minimumHeight = dp(58)
+        setPadding(dp(16), dp(8), dp(12), dp(8))
     }
 
     private fun label(title: String, subtitle: String?): View = LinearLayout(this).apply {
@@ -144,7 +211,7 @@ class LyricsSettingsActivity : AppCompatActivity() {
         row.addView(label(title, subtitle), LinearLayout.LayoutParams(0, -2, 1f))
         row.addView(switch)
         row.setOnClickListener { switch.toggle() }
-        content.addView(row)
+        add(row)
     }
 
     private fun stepper(title: String, value: String, change: (Int) -> Unit) {
@@ -158,19 +225,16 @@ class LyricsSettingsActivity : AppCompatActivity() {
             minWidth = dp(56)
         })
         row.addView(button("+") { change(1); render() })
-        content.addView(row)
+        add(row)
     }
 
     private fun button(text: String, onClick: () -> Unit) = TextView(this).apply {
         this.text = text
-        textSize = 16f
+        textSize = 13f
         gravity = Gravity.CENTER
         setTextColor(getColor(R.color.text_primary))
-        setBackgroundResource(R.drawable.bg_settings_option)
-        setPadding(dp(14), dp(8), dp(14), dp(8))
-        layoutParams = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { marginEnd = dp(6) }
+        background = rounded(0x1FFFFFFF, 18)
+        layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(6) }
         setOnClickListener { onClick() }
     }
 

@@ -15,8 +15,8 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.graphics.ColorUtils
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.session.MediaController
 import com.google.android.material.bottomsheet.BottomSheetBehavior
@@ -202,17 +202,103 @@ class LyricsSheet(
     }
 
     private fun chooseSource() {
-        val sources = LyricsSource.entries.filter { it != LyricsSource.SIMPMUSIC || query.isVideo }
-        val names = listOf("Best available (refetch)") + sources.map { "${it.label} · ${it.info}" }
-        AlertDialog.Builder(activity)
-            .setTitle("Lyrics source")
-            .setItems(names.toTypedArray()) { _, which ->
-                result = null
-                message("Searching…")
-                sourceLabel.text = "Source"
-                load(if (which == 0) LyricsSettings.enabledOrder else listOf(sources[which - 1]), skipCache = true)
+        val picker = BottomSheetDialog(activity)
+        val list = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(4), dp(16), dp(24))
+        }
+        fun entry(title: String, info: String, selected: Boolean, pick: () -> Unit) {
+            val row = LinearLayout(activity).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(12), dp(10), dp(14), dp(10))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(18).toFloat()
+                    setColor(if (selected) ColorUtils.setAlphaComponent(accent, 0x30) else 0x12FFFFFF)
+                    if (selected) setStroke(dp(1), accent)
+                }
+                setOnClickListener {
+                    picker.dismiss()
+                    pick()
+                }
             }
-            .show()
+            row.addView(TextView(activity).apply {
+                text = title.take(1).uppercase()
+                textSize = 16f
+                gravity = Gravity.CENTER
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(accent)
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(0x1FFFFFFF)
+                }
+            }, LinearLayout.LayoutParams(dp(38), dp(38)))
+            row.addView(LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(TextView(activity).apply {
+                    text = title
+                    textSize = 15f
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(Color.WHITE)
+                })
+                addView(TextView(activity).apply {
+                    text = info
+                    textSize = 12f
+                    setTextColor(DIM)
+                })
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(12) })
+            if (selected) row.addView(TextView(activity).apply {
+                text = "✓"
+                textSize = 18f
+                setTextColor(accent)
+            })
+            list.addView(row, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) })
+        }
+
+        list.addView(View(activity).apply {
+            background = GradientDrawable().apply {
+                cornerRadius = dp(2).toFloat()
+                setColor(0x55FFFFFF)
+            }
+        }, LinearLayout.LayoutParams(dp(36), dp(4)).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            topMargin = dp(8)
+        })
+        list.addView(TextView(activity).apply {
+            text = "Lyrics source"
+            textSize = 19f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            setPadding(dp(4), dp(14), 0, dp(4))
+        })
+
+        fun use(order: List<LyricsSource>) {
+            result = null
+            message("Searching…")
+            sourceLabel.text = "Source"
+            load(order, skipCache = true)
+        }
+        entry("Best available", "Ask every enabled source again", false) { use(LyricsSettings.enabledOrder) }
+        LyricsSource.entries
+            .filter { it != LyricsSource.SIMPMUSIC || query.isVideo }
+            .forEach { source ->
+                entry(source.label, source.info, result?.source == source.label) { use(listOf(source)) }
+            }
+
+        val frame = ScrollView(activity).apply {
+            background = GradientDrawable().apply {
+                val r = dp(28).toFloat()
+                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+                setColor(ColorUtils.blendARGB(surface, Color.BLACK, 0.35f))
+            }
+            addView(list)
+        }
+        picker.setContentView(frame)
+        (frame.parent as? View)?.setBackgroundColor(Color.TRANSPARENT)
+        picker.behavior.skipCollapsed = true
+        picker.behavior.state = BottomSheetBehavior.STATE_EXPANDED
+        picker.show()
     }
 
     private fun setSongOffset(value: Int) {
