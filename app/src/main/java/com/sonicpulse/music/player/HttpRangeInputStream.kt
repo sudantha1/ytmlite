@@ -40,6 +40,9 @@ interface SeekableMediaSource : Closeable {
     val streamFailure: Throwable?
     fun readAtMediaPosition(position: Long, buffer: ByteArray, offset: Int, length: Int): Int
     fun seekToMediaPosition(position: Long): Long
+
+    /** Stops network activity but keeps downloaded data; the next read resumes it. */
+    fun suspendDownload() {}
 }
 
 class HttpMediaStatusException(
@@ -194,6 +197,10 @@ class HttpRangeInputStream(
             }
         }
         return bounded
+    }
+
+    override fun suspendDownload() {
+        synchronized(this) { prefetchJob?.cancel() }
     }
 
     override fun close() {
@@ -551,7 +558,7 @@ class HttpRangeInputStream(
         private const val DEFAULT_STARTUP_REQUEST_TIMEOUT_MS = 15_000L
         private const val DEFAULT_REQUEST_TIMEOUT_MS = 20_000L
         private const val MAX_CONCURRENT_CHUNK_REQUESTS = 2
-        private const val MAX_CACHED_CHUNKS = 5
+        private const val MAX_CACHED_CHUNKS = 8
         private const val MAX_URL_RENEWALS = 2
         private const val MAX_TRANSIENT_RETRIES = 3
     }

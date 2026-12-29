@@ -371,6 +371,15 @@ class SabrInputStream(
         return bounded
     }
 
+    override fun suspendDownload() {
+        synchronized(stateLock) {
+            if (closed || completed) return
+            producerGeneration++
+            producer?.cancel()
+            producer = null
+        }
+    }
+
     override fun close() {
         val shouldRelease = synchronized(stateLock) {
             if (closed) return

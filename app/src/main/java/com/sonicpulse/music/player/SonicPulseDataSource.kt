@@ -39,7 +39,7 @@ class ActiveStreamPool {
             val created = factory()
             entries[key] = created
             // Keep up to 6 active sources (supports simultaneous video+audio MergingMediaSource + preload)
-            while (entries.size > 6) {
+            while (entries.size > 8) {
                 val oldestKey = entries.keys.first()
                 if (oldestKey == key) break
                 val oldest = entries.remove(oldestKey)
@@ -70,6 +70,12 @@ class ActiveStreamPool {
             entries.keys.filterNot(keep).forEach { key ->
                 entries.remove(key)?.let { runCatching { it.close() } }
             }
+        }
+    }
+
+    fun suspendIdle(inUse: (String) -> Boolean) {
+        synchronized(lock) {
+            entries.forEach { (key, source) -> if (!inUse(key)) source.suspendDownload() }
         }
     }
 

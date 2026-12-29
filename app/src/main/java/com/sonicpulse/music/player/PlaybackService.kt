@@ -1359,7 +1359,10 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
-    /** Closes pooled streams other than the current item's and the next one's. */
+    /**
+     * Keeps both the song and video streams of the current track (plus the next track's), so
+     * switching Song <-> Video reuses downloaded data. Only the playing side keeps downloading.
+     */
     private fun releaseIdleStreams() {
         val current = player.currentMediaItem ?: return
         val nextIndex = player.nextMediaItemIndex
@@ -1369,21 +1372,29 @@ class PlaybackService : MediaSessionService() {
             VideoPlaybackState.extractTargetVideoId(next),
         ).filter { it.isNotBlank() }
 
-        val target = VideoPlaybackState.extractTargetVideoId(current)
-        val quality = VideoPlaybackState.extractQuality(current).name
         val songId = VideoPlaybackState.canonicalSongId(current)
+        val playingVideo = VideoPlaybackState.extractTargetVideoId(current)
+        val videoId = playingVideo
+            ?: SonicPulseEngine.peekCachedVideoCounterpart(songId)?.videoId
+        val quality = AccountPrefs.videoQuality
+
+        fun isSongStream(key: String) =
+            key == songId || key == "cache:$songId" || key == "download:$songId"
+        fun isVideoStream(key: String): Boolean {
+            val parts = key.split(':')
+            return parts.size > 2 && parts[1] == videoId && parts.last() == quality.name
+        }
+
         streamPool.retain { key ->
             val parts = key.split(':')
             val id = if (parts.size > 1) parts[1] else key
-            when {
-                id in nextIds -> true
-                target != null -> (id == target && parts.size > 2 && parts.last() == quality) ||
-                    // A video item with no resolved stream is playing its audio fallback.
-                    (key == songId && SonicPulseEngine.streamResolver.peekResolvedVideo(
-                        target, VideoPlaybackState.extractQuality(current)
-                    ) == null)
-                else -> id == songId && (parts.size == 1 || parts[0] == "cache" || parts[0] == "download")
-            }
+            id in nextIds || isSongStream(key) || isVideoStream(key)
+        }
+        // A video item with no resolved stream is playing its audio fallback.
+        val songSideActive = playingVideo == null ||
+            SonicPulseEngine.streamResolver.peekResolvedVideo(playingVideo, quality) == null
+        streamPool.suspendIdle { key ->
+            if (songSideActive) isSongStream(key) else isVideoStream(key)
         }
     }
 
