@@ -89,6 +89,7 @@ import com.sonicpulse.music.ui.HomeFeedAdapter
 import com.sonicpulse.music.data.HomePrefs
 import com.sonicpulse.music.ui.HomeNowPlaying
 import com.sonicpulse.music.ui.HomePages
+import com.sonicpulse.music.ui.RecognitionActivity
 import com.sonicpulse.music.ui.LibraryAdapter
 import com.sonicpulse.music.ui.LibraryItem
 import com.sonicpulse.music.ui.LoginActivity
@@ -265,6 +266,17 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.RequestPermission()
     ) { /* Handled by OS */ }
 
+    private var resumeAfterRecognition = false
+    private var pendingRecognizedSong: SongItem? = null
+    private lateinit var btnRecognize: ImageView
+
+    private val recognitionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        pendingRecognizedSong = RecognitionActivity.songFrom(result.data)
+        playPendingRecognition()
+    }
+
     private val loginLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -398,6 +410,7 @@ class MainActivity : AppCompatActivity() {
             controller.addListener(playerListener)
             pushSoundState()
         syncMiniPlayerWithController()
+            playPendingRecognition()
         }, ContextCompat.getMainExecutor(this))
 
         refreshFavoriteUrls()
@@ -506,6 +519,8 @@ class MainActivity : AppCompatActivity() {
             // Content runs under both system bars; only the dock keeps the safe-area margin so the
             // glass pill floats over artwork exactly like the reference screenshots.
             view.setPadding(0, sys.top, 0, 0)
+            (btnRecognize.layoutParams as android.view.ViewGroup.MarginLayoutParams).bottomMargin = sys.bottom + dp(150)
+            btnRecognize.requestLayout()
             bottomDock.setPadding(0, 0, 0, sys.bottom + gap)
             insets
         }
@@ -563,6 +578,7 @@ class MainActivity : AppCompatActivity() {
         }
         homeFeedAdapter = HomeFeedAdapter(homeActions)
         homePages = HomePages(homeContainer, lifecycleScope, homeActions)
+        setupRecognizeButton()
         val homeLm = LinearLayoutManager(this)
         rvHomeFeed.layoutManager = homeLm
         rvHomeFeed.adapter = homeFeedAdapter
@@ -841,6 +857,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         currentTab = tab
+        btnRecognize.visibility = if (tab == MainTab.HOME) View.VISIBLE else View.GONE
         renderNavSelection()
         updateDockTabIcon()
         setDockCollapsed(false)
@@ -2384,6 +2401,40 @@ class MainActivity : AppCompatActivity() {
         val icon = if (showPause) R.drawable.ic_pause else R.drawable.ic_play
         btnMiniPlayPause.setImageResource(icon)
         btnDockPlayPause.setImageResource(icon)
+    }
+
+    /** The recognise button floating above the players on the home tab. */
+    private fun setupRecognizeButton() {
+        btnRecognize = ImageView(this).apply {
+            setImageResource(R.drawable.ic_mic)
+            setColorFilter(getColor(R.color.accent_on_pill))
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = dp(18).toFloat()
+                setColor(getColor(R.color.accent_pulse))
+            }
+            elevation = dp(6).toFloat()
+            contentDescription = "Recognise a song"
+            setOnClickListener {
+                // Our own playback would drown out what is being identified.
+                resumeAfterRecognition = mediaController?.isPlaying == true
+                mediaController?.pause()
+                recognitionLauncher.launch(Intent(this@MainActivity, RecognitionActivity::class.java))
+            }
+        }
+        (homeContainer.parent as android.widget.FrameLayout).addView(
+            btnRecognize,
+            android.widget.FrameLayout.LayoutParams(dp(56), dp(56), android.view.Gravity.BOTTOM or android.view.Gravity.END)
+                .apply { setMargins(0, 0, dp(20), dp(150)) }
+        )
+    }
+
+    private fun playPendingRecognition() {
+        if (mediaController == null) return
+        val song = pendingRecognizedSong
+        if (song != null) playQueue(listOf(song), 0) else if (resumeAfterRecognition) mediaController?.play()
+        pendingRecognizedSong = null
+        resumeAfterRecognition = false
     }
 
     private fun markHomeNowPlaying() {

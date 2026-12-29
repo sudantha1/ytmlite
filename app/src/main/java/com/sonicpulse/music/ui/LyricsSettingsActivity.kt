@@ -136,7 +136,7 @@ class LyricsSettingsActivity : AppCompatActivity() {
         content.addView(LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, dp(8), 0, dp(4))
-            addView(button("‹") { finish() }.apply { textSize = 24f }, LinearLayout.LayoutParams(dp(42), dp(42)))
+            addView(backButton(context) { finish() })
             addView(TextView(context).apply {
                 text = "Lyrics"
                 textSize = 24f

@@ -63,14 +63,9 @@ class HomePages(
         val body = FrameLayout(context)
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            addView(TextView(context).apply {
-                text = "←"
-                textSize = 26f
-                gravity = Gravity.CENTER
-                setTextColor(color(R.color.text_primary))
-                contentDescription = "Back"
-                setOnClickListener { back() }
-            }, LinearLayout.LayoutParams(dp(56), dp(56)))
+            addView(backButton(context) { back() }.apply {
+                (layoutParams as LinearLayout.LayoutParams).setMargins(dp(14), dp(8), 0, dp(4))
+            })
             addView(text(section.title, 30f, R.color.text_primary, 2).apply {
                 setPadding(dp(20), dp(4), dp(20), dp(14))
             })
