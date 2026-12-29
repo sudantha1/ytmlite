@@ -22,6 +22,7 @@ import com.google.android.material.slider.Slider
 import com.metrolist.innertubex.extraction.AudioQuality
 import com.sonicpulse.music.BuildConfig
 import com.sonicpulse.music.R
+import com.sonicpulse.music.data.HomePrefs
 import com.sonicpulse.music.data.AccountPrefs
 import com.sonicpulse.music.data.VideoQuality
 import com.sonicpulse.music.player.DirectAudioCache
@@ -122,6 +123,7 @@ class SettingsActivity : AppCompatActivity() {
         setupVideoQualityOptions()
         setupCacheControls()
         setupResumeRow()
+        findViewById<TextView>(R.id.btnHomeSections).setOnClickListener { showHomeSections() }
         findViewById<TextView>(R.id.btnLyricsSettings).setOnClickListener {
             startActivity(android.content.Intent(this, LyricsSettingsActivity::class.java))
         }
@@ -357,5 +359,44 @@ class SettingsActivity : AppCompatActivity() {
         const val MB = 1024L * 1024L
         const val CACHE_STEP_MB = 25
         const val CACHE_MAX_MB = 1000
+    }
+
+    /** Switches for each shelf the home tab has shown. */
+    private fun showHomeSections() {
+        fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+        val list = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setBackgroundColor(getColor(R.color.surface_dark))
+            setPadding(dp(20), dp(16), dp(20), dp(24))
+        }
+        list.addView(TextView(this).apply {
+            text = "Home sections"
+            textSize = 20f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(getColor(R.color.text_primary))
+        })
+        val hidden = HomePrefs.hidden(this)
+        val keys = HomePrefs.known(this)
+        if (keys.isEmpty()) {
+            list.addView(TextView(this).apply {
+                text = "Open the Home tab once, then choose its sections here."
+                setTextColor(getColor(R.color.text_secondary))
+                setPadding(0, dp(12), 0, 0)
+            })
+        }
+        keys.forEach { key ->
+            list.addView(com.google.android.material.materialswitch.MaterialSwitch(this).apply {
+                text = key
+                textSize = 15f
+                setTextColor(getColor(R.color.text_primary))
+                minHeight = dp(52)
+                isChecked = key !in hidden
+                setOnCheckedChangeListener { _, checked -> HomePrefs.setHidden(context, key, !checked) }
+            })
+        }
+        com.google.android.material.bottomsheet.BottomSheetDialog(this).apply {
+            setContentView(android.widget.ScrollView(context).apply { addView(list) })
+            show()
+        }
     }
 }

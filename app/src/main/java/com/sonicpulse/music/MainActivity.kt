@@ -86,7 +86,9 @@ import com.sonicpulse.music.ui.HomeActions
 import com.sonicpulse.music.ui.RowAction
 import com.sonicpulse.music.ui.RowMenu
 import com.sonicpulse.music.ui.HomeFeedAdapter
-import com.sonicpulse.music.data.SpeedDialPins
+import com.sonicpulse.music.data.HomePrefs
+import com.sonicpulse.music.ui.HomeNowPlaying
+import com.sonicpulse.music.ui.HomePages
 import com.sonicpulse.music.ui.LibraryAdapter
 import com.sonicpulse.music.ui.LibraryItem
 import com.sonicpulse.music.ui.LoginActivity
@@ -220,9 +222,9 @@ class MainActivity : AppCompatActivity() {
     private var favoriteUrls: Set<String> = emptySet()
     private var homeChips: List<HomeChip> = emptyList()
     private var activeHomeChipIndex = -1
-    private var temporaryHomeChip: HomeChip? = null
-    private var homeSpeedDialPool: List<SongItem> = emptyList()
-    private var currentSpeedDial: List<SongItem> = emptyList()
+    private var homeSpeedDialPool: List<Any> = emptyList()
+    private lateinit var homePages: HomePages
+    private var currentSpeedDial: List<Any> = emptyList()
     private val currentHomeSections = mutableListOf<HomeSection>()
     private var homeContinuation: String? = null
     private var homeLoadGeneration = 0L
@@ -299,6 +301,7 @@ class MainActivity : AppCompatActivity() {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             lastPlaybackError = null
             syncMiniPlayerMetadata()
+            markHomeNowPlaying()
             if (currentTab == MainTab.LIBRARY) {
                 lifecycleScope.launch {
                     delay(300L)
@@ -403,6 +406,11 @@ class MainActivity : AppCompatActivity() {
         } else if (currentTab == MainTab.EFFECTS) {
             soundTab?.refresh()
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (homeSpeedDialPool.isNotEmpty()) refreshHomeLayout()
     }
 
     override fun onStop() {
@@ -516,6 +524,7 @@ class MainActivity : AppCompatActivity() {
                         lastSearchQuery = ""
                         showRecentSearchesState()
                     }
+                    currentTab == MainTab.HOME && homePages.isOpen -> homePages.back()
                     currentTab == MainTab.HOME && activeHomeChipIndex >= 0 -> closeHomeFilter()
                     currentTab != MainTab.HOME -> {
                         switchTab(MainTab.HOME)
@@ -537,8 +546,6 @@ class MainActivity : AppCompatActivity() {
             if (index == activeHomeChipIndex || chip == null) {
                 closeHomeFilter()
             } else {
-                temporaryHomeChip?.let { temp -> homeChips = homeChips.filterNot { it == temp } }
-                temporaryHomeChip = null
                 activeHomeChipIndex = homeChips.indexOf(chip)
                 homeChipAdapter.submit(homeChips.map { it.title }, activeHomeChipIndex)
                 loadHomeFeed(force = true, chip = chip)
@@ -547,12 +554,15 @@ class MainActivity : AppCompatActivity() {
         rvHomeChips.layoutManager = LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
         rvHomeChips.adapter = homeChipAdapter
 
-        homeFeedAdapter = HomeFeedAdapter(object : HomeActions {
+        val homeActions = object : HomeActions {
             override fun play(songs: List<SongItem>, index: Int) = playQueue(songs, index)
             override fun open(card: BrowseCardItem) = openCollectionSheet(card)
-            override fun browse(page: HomeChip) = openHomePage(page)
+            override fun seeAll(section: HomeSection) = openHomeSection(section)
             override fun menu(song: SongItem, anchor: View) = showHomeSongMenu(song, anchor)
-        })
+            override fun cardMenu(card: BrowseCardItem, anchor: View) = showHomeCardMenu(card, anchor)
+        }
+        homeFeedAdapter = HomeFeedAdapter(homeActions)
+        homePages = HomePages(homeContainer, lifecycleScope, homeActions)
         val homeLm = LinearLayoutManager(this)
         rvHomeFeed.layoutManager = homeLm
         rvHomeFeed.adapter = homeFeedAdapter
@@ -826,7 +836,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun switchTab(tab: MainTab) {
-        if (currentTab == tab) return
+        if (currentTab == tab) {
+            if (tab == MainTab.HOME) homePages.closeAll()
+            return
+        }
         currentTab = tab
         renderNavSelection()
         updateDockTabIcon()
@@ -879,8 +892,8 @@ class MainActivity : AppCompatActivity() {
             rvHomeChips.visibility = View.VISIBLE
             homeChipAdapter.submit(homeChips.map { it.title }, activeHomeChipIndex)
         }
-        homeSpeedDialPool = data.speedDialSongs
-        currentSpeedDial = if (isChipFiltered) data.speedDialSongs else pinnedFirst(data.speedDialSongs)
+        if (!isChipFiltered) homeSpeedDialPool = mixSpeedDial(data.speedDialSongs, data.speedDialCards)
+        currentSpeedDial = if (isChipFiltered) emptyList() else pinnedFirst(homeSpeedDialPool)
         currentHomeSections.clear()
         currentHomeSections.addAll(data.sections)
         homeContinuation = data.continuation
@@ -897,45 +910,57 @@ class MainActivity : AppCompatActivity() {
             homeFeedAdapter.submit(emptyList(), emptyList(), showLoadingFooter = false)
         } else {
             tvHomeStatus.visibility = View.GONE
-            homeFeedAdapter.submit(
-                currentSpeedDial,
-                currentHomeSections.toList(),
-                showLoadingFooter = false
-            )
+            submitHome(showLoadingFooter = false)
         }
     }
 
-    private fun pinnedFirst(pool: List<SongItem>): List<SongItem> {
-        val pins = SpeedDialPins.list(this)
-        homeFeedAdapter.pinnedIds = pins.mapTo(HashSet()) { it.videoId }
-        return (pins + pool).distinctBy { it.videoId }.take(26)
+    private fun pinnedFirst(pool: List<Any>): List<Any> {
+        val pins = HomePrefs.pins(this)
+        homeFeedAdapter.pinnedIds = pins.mapTo(HashSet(), HomePrefs::idOf)
+        if (HomePrefs.SPEED_DIAL in HomePrefs.hidden(this)) return emptyList()
+        return (pins + pool).distinctBy(HomePrefs::idOf).take(26)
     }
 
-    /** "See all" and mood pages open in the feed, shown as a selected chip so it can be tapped away. */
-    private fun openHomePage(page: HomeChip) {
-        val id = page.browseId.orEmpty()
-        if (!id.startsWith("FEmusic_")) {
+    /** Albums, playlists and artists are spread between the songs of the speed dial. */
+    private fun mixSpeedDial(songs: List<SongItem>, cards: List<BrowseCardItem>): List<Any> = buildList {
+        val extra = cards.iterator()
+        songs.forEachIndexed { index, song ->
+            add(song)
+            if (index % 4 == 3 && extra.hasNext()) add(extra.next())
+        }
+    }
+
+    private fun submitHome(showLoadingFooter: Boolean = false) {
+        val hidden = HomePrefs.hidden(this)
+        HomePrefs.remember(this, listOf(HomePrefs.SPEED_DIAL) + currentHomeSections.map(HomePrefs::keyOf))
+        homeFeedAdapter.submit(
+            currentSpeedDial,
+            currentHomeSections.filter { HomePrefs.keyOf(it) !in hidden },
+            showLoadingFooter
+        )
+    }
+
+    /** Applies pins and hidden shelves changed on the menu or in Settings. */
+    private fun refreshHomeLayout() {
+        if (!homeFeedIsFiltered) currentSpeedDial = pinnedFirst(homeSpeedDialPool)
+        submitHome()
+    }
+
+    private fun openHomeSection(section: HomeSection) {
+        val id = section.browseId.orEmpty()
+        if (id.isNotEmpty() && !id.startsWith("FEmusic_") && section.songs.isEmpty() && section.cards.isEmpty()) {
             openCollectionSheet(
                 BrowseCardItem(
-                    browseId = id, title = page.title, subtitle = "", thumbnailUrl = null,
+                    browseId = id, title = section.title, subtitle = "", thumbnailUrl = null,
                     isArtist = id.startsWith("UC")
                 )
             )
-            return
+        } else {
+            homePages.open(section)
         }
-        homeChips = listOf(page) + homeChips.filterNot { it == temporaryHomeChip }
-        temporaryHomeChip = page
-        activeHomeChipIndex = 0
-        rvHomeChips.visibility = View.VISIBLE
-        homeChipAdapter.submit(homeChips.map { it.title }, 0)
-        rvHomeChips.scrollToPosition(0)
-        rvHomeFeed.scrollToPosition(0)
-        loadHomeFeed(force = true, chip = page)
     }
 
     private fun closeHomeFilter() {
-        temporaryHomeChip?.let { temp -> homeChips = homeChips.filterNot { it == temp } }
-        temporaryHomeChip = null
         activeHomeChipIndex = -1
         homeChipAdapter.submit(homeChips.map { it.title }, -1)
         rvHomeFeed.scrollToPosition(0)
@@ -944,22 +969,31 @@ class MainActivity : AppCompatActivity() {
 
     private fun showHomeSongMenu(song: SongItem, anchor: View) {
         val tint = getColor(R.color.text_primary)
-        val pinned = SpeedDialPins.list(this).any { it.videoId == song.videoId }
+        val pinned = HomePrefs.pins(this).any { HomePrefs.idOf(it) == song.videoId }
         val liked = song.url in favoriteUrls
         RowMenu.show(this, anchor, listOf(
             RowAction("Play", R.drawable.ic_play, tint) { playQueue(listOf(song), 0) },
             RowAction(if (pinned) "Unpin from speed dial" else "Pin to speed dial", R.drawable.ic_add, tint) {
-                SpeedDialPins.toggle(this, song)
-                if (!homeFeedIsFiltered) {
-                    currentSpeedDial = pinnedFirst(homeSpeedDialPool)
-                    homeFeedAdapter.submit(currentSpeedDial, currentHomeSections.toList())
-                }
+                HomePrefs.togglePin(this, song)
+                refreshHomeLayout()
             },
             RowAction(
                 if (liked) "Remove from liked" else "Like",
                 if (liked) R.drawable.ic_heart_filled else R.drawable.ic_heart_outline,
                 tint
             ) { toggleFavorite(song) }
+        ))
+    }
+
+    private fun showHomeCardMenu(card: BrowseCardItem, anchor: View) {
+        val tint = getColor(R.color.text_primary)
+        val pinned = HomePrefs.pins(this).any { HomePrefs.idOf(it) == card.browseId }
+        RowMenu.show(this, anchor, listOf(
+            RowAction("Open", R.drawable.ic_library, tint) { openCollectionSheet(card) },
+            RowAction(if (pinned) "Unpin from speed dial" else "Pin to speed dial", R.drawable.ic_add, tint) {
+                HomePrefs.togglePin(this, card)
+                refreshHomeLayout()
+            }
         ))
     }
 
@@ -995,7 +1029,11 @@ class MainActivity : AppCompatActivity() {
                 if (generation != homeLoadGeneration) return@onFailure
                 progressBar.visibility = View.GONE
                 swipeRefreshHome.isRefreshing = false
-                if (!hasVisibleContent) {
+                if (hasVisibleContent) {
+                    tvHomeStatus.visibility = View.GONE
+                    Toast.makeText(this@MainActivity, "Could not load ${chip?.title ?: "Home"}", Toast.LENGTH_SHORT)
+                        .show()
+                } else {
                     tvHomeStatus.text = "Could not load Home: ${err.localizedMessage ?: "Network error"}\nTap here to retry"
                     tvHomeStatus.visibility = View.VISIBLE
                     tvHomeStatus.setOnClickListener { loadHomeFeed(force = true, chip = chip) }
@@ -1020,7 +1058,7 @@ class MainActivity : AppCompatActivity() {
         val generation = homeLoadGeneration
         requestedHomeContinuationTokens.add(token)
         isLoadingMoreHome = true
-        homeFeedAdapter.submit(currentSpeedDial, currentHomeSections.toList(), showLoadingFooter = true)
+        submitHome(showLoadingFooter = true)
 
         homeContinuationJob?.cancel()
         homeContinuationJob = lifecycleScope.launch {
@@ -1036,7 +1074,7 @@ class MainActivity : AppCompatActivity() {
                     currentHomeSections.addAll(fresh)
                     homeContinuation = nextToken?.takeUnless { it in requestedHomeContinuationTokens }
                     preferHomeCategoryNext = !homeFeedIsFiltered && homeChips.isNotEmpty()
-                    homeFeedAdapter.submit(currentSpeedDial, currentHomeSections.toList(), showLoadingFooter = false)
+                    submitHome(showLoadingFooter = false)
 
                     // Keep filling until the viewport has real scrollable content. This also
                     // chains an empty/repeated continuation page without requiring a second swipe.
@@ -1050,7 +1088,7 @@ class MainActivity : AppCompatActivity() {
                     if (generation != homeLoadGeneration) return@onFailure
                     requestedHomeContinuationTokens.remove(token)
                     isLoadingMoreHome = false
-                    homeFeedAdapter.submit(currentSpeedDial, currentHomeSections.toList(), showLoadingFooter = false)
+                    submitHome(showLoadingFooter = false)
                 }
         }
     }
@@ -1065,7 +1103,7 @@ class MainActivity : AppCompatActivity() {
         val categoryToken = homeCategoryContinuations[categoryKey]
         val generation = homeLoadGeneration
         isLoadingMoreHome = true
-        homeFeedAdapter.submit(currentSpeedDial, currentHomeSections.toList(), showLoadingFooter = true)
+        submitHome(showLoadingFooter = true)
 
         homeContinuationJob?.cancel()
         homeContinuationJob = lifecycleScope.launch {
@@ -1097,7 +1135,7 @@ class MainActivity : AppCompatActivity() {
                 val fresh = categorySections.filter { existingKeys.add(homeSectionKey(it)) }
                 currentHomeSections.addAll(fresh)
                 if (fresh.isEmpty()) categoryEmptyStreak++ else categoryEmptyStreak = 0
-                homeFeedAdapter.submit(currentSpeedDial, currentHomeSections.toList(), showLoadingFooter = false)
+                submitHome(showLoadingFooter = false)
 
                 // Keep the viewport populated. Limit empty-page chaining to one category cycle
                 // so a repeated server response never creates a runaway request loop.
@@ -1112,7 +1150,7 @@ class MainActivity : AppCompatActivity() {
                 if (generation != homeLoadGeneration) return@onFailure
                 homeCategoryContinuations.remove(categoryKey)
                 isLoadingMoreHome = false
-                homeFeedAdapter.submit(currentSpeedDial, currentHomeSections.toList(), showLoadingFooter = false)
+                submitHome(showLoadingFooter = false)
             }
         }
     }
@@ -2348,8 +2386,15 @@ class MainActivity : AppCompatActivity() {
         btnDockPlayPause.setImageResource(icon)
     }
 
+    private fun markHomeNowPlaying() {
+        HomeNowPlaying.url = mediaController?.currentMediaItem?.mediaId
+        HomeNowPlaying.paint(rvHomeFeed)
+        homePages.refreshNowPlaying()
+    }
+
     private fun syncMiniPlayerWithController() {
         val controller = mediaController ?: return
+        markHomeNowPlaying()
         if (controller.currentMediaItem == null) {
             dockCollapsed = false
             miniPlayer.visibility = View.GONE

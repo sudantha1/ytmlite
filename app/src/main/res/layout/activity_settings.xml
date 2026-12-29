@@ -864,6 +864,20 @@
             </LinearLayout>
 
             <TextView
+                android:id="@+id/btnHomeSections"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:background="@drawable/bg_settings_option"
+                android:clickable="true"
+                android:focusable="true"
+                android:padding="16dp"
+                android:text="Home sections"
+                android:textColor="@color/text_primary"
+                android:textSize="14.5sp"
+                android:textStyle="bold" />
+
+            <TextView
                 android:id="@+id/btnLyricsSettings"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"

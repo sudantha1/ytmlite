@@ -27,6 +27,7 @@ import coil.load
 import com.sonicpulse.music.R
 import com.sonicpulse.music.data.BrowseCardItem
 import com.sonicpulse.music.data.HomeChip
+import com.sonicpulse.music.data.HomePrefs
 import com.sonicpulse.music.data.HomeSection
 import com.sonicpulse.music.data.SongItem
 
@@ -34,12 +35,33 @@ import com.sonicpulse.music.data.SongItem
 interface HomeActions {
     fun play(songs: List<SongItem>, index: Int)
     fun open(card: BrowseCardItem)
-    fun browse(page: HomeChip)
+    fun seeAll(section: HomeSection)
     fun menu(song: SongItem, anchor: View)
+    fun cardMenu(card: BrowseCardItem, anchor: View)
+}
+
+/** Which song is playing, so its title is tinted wherever it is on the home screen. */
+object HomeNowPlaying {
+    var url: String? = null
+
+    private class Tag(val url: String, val normalColor: Int)
+
+    fun tag(view: TextView, songUrl: String) {
+        view.tag = Tag(songUrl, view.currentTextColor)
+        paint(view)
+    }
+
+    fun paint(view: View) {
+        val tag = view.tag
+        if (view is TextView && tag is Tag) {
+            view.setTextColor(if (tag.url == url) view.context.color(R.color.accent_pulse) else tag.normalColor)
+        }
+        if (view is ViewGroup) for (i in 0 until view.childCount) paint(view.getChildAt(i))
+    }
 }
 
 sealed class HomeFeedRow {
-    data class SpeedDial(val songs: List<SongItem>, val pinned: Set<String>) : HomeFeedRow()
+    data class SpeedDial(val items: List<Any>, val pinned: Set<String>) : HomeFeedRow()
     data class Shelf(val section: HomeSection) : HomeFeedRow()
     data object Loading : HomeFeedRow()
 }
@@ -50,11 +72,10 @@ class HomeFeedAdapter(private val actions: HomeActions) :
 
     var pinnedIds: Set<String> = emptySet()
 
-    fun submit(speedDial: List<SongItem>, sections: List<HomeSection>, showLoadingFooter: Boolean = false) {
+    fun submit(speedDial: List<Any>, sections: List<HomeSection>, showLoadingFooter: Boolean = false) {
         val rows = ArrayList<HomeFeedRow>(sections.size + 2)
         if (speedDial.isNotEmpty()) rows += HomeFeedRow.SpeedDial(speedDial, pinnedIds)
-        // Moods always close the feed, even after more shelves have been paged in.
-        sections.sortedBy { it.moods.isNotEmpty() }.forEach { rows += HomeFeedRow.Shelf(it) }
+        sections.forEach { rows += HomeFeedRow.Shelf(it) }
         if (showLoadingFooter) rows += HomeFeedRow.Loading
         submitList(rows)
     }
@@ -84,6 +105,8 @@ class HomeFeedAdapter(private val actions: HomeActions) :
             HomeFeedRow.Loading -> Unit
         }
     }
+
+    override fun onViewAttachedToWindow(holder: RecyclerView.ViewHolder) = HomeNowPlaying.paint(holder.itemView)
 
     private class Plain(view: View) : RecyclerView.ViewHolder(view)
 
@@ -166,6 +189,8 @@ private class ViewAdapter<T>(
         view.removeAllViews()
         bind(view, items[position], position)
     }
+
+    override fun onViewAttachedToWindow(holder: RecyclerView.ViewHolder) = HomeNowPlaying.paint(holder.itemView)
 }
 
 // ---- Speed dial ----
@@ -211,7 +236,7 @@ private class SpeedDialHolder(context: Context, private val actions: HomeActions
         val width = minOf(context.resources.displayMetrics.widthPixels, context.dp(480))
         val tile = (width - side * 2 - gap * 2) / 3
         // The dice takes the last slot of the first page; null stands for it.
-        val cells: MutableList<SongItem?> = row.songs.toMutableList<SongItem?>()
+        val cells: MutableList<Any?> = row.items.toMutableList<Any?>()
         cells.add(minOf(8, cells.size), null)
         val pages = cells.chunked(9)
 
@@ -227,11 +252,15 @@ private class SpeedDialHolder(context: Context, private val actions: HomeActions
                     setPadding(side, 0, side, 0)
                 }
             }
-        ) { page, songs, _ ->
-            songs.chunked(3).forEach { triple ->
+        ) { page, items, _ ->
+            items.chunked(3).forEach { triple ->
                 val line = LinearLayout(context)
-                triple.forEach { song ->
-                    val cell = if (song == null) dice(row.songs) else tile(song, song.videoId in row.pinned)
+                triple.forEach { item ->
+                    val cell = if (item == null) {
+                        dice(row.items.filterIsInstance<SongItem>())
+                    } else {
+                        tile(item, HomePrefs.idOf(item) in row.pinned)
+                    }
                     line.addView(cell, LinearLayout.LayoutParams(tile, tile).apply { marginEnd = gap })
                 }
                 page.addView(line, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = gap })
@@ -248,25 +277,30 @@ private class SpeedDialHolder(context: Context, private val actions: HomeActions
         markDot(0)
     }
 
-    private fun tile(song: SongItem, pinned: Boolean): View {
+    private fun tile(item: Any, pinned: Boolean): View {
         val context = itemView.context
+        val song = item as? SongItem
+        val card = item as? BrowseCardItem
         return FrameLayout(context).apply {
             clipRounded(context.dp(12))
-            addView(context.artwork(song.thumbnailUrl, 0), -1, -1)
+            addView(context.artwork(song?.thumbnailUrl ?: card?.thumbnailUrl, 0), -1, -1)
             addView(View(context).apply { setBackgroundResource(R.drawable.bg_speed_dial_scrim) },
                 FrameLayout.LayoutParams(-1, context.dp(48), Gravity.BOTTOM))
-            addView(context.line(song.title, 12f, R.color.text_primary, bold = true).apply {
+            addView(context.line(song?.title ?: card?.title.orEmpty(), 12f, R.color.text_primary, bold = true).apply {
                 setTextColor(Color.WHITE)
                 setPadding(context.dp(8), 0, context.dp(8), context.dp(8))
+                song?.let { HomeNowPlaying.tag(this, it.url) }
             }, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
             if (pinned) addView(View(context).apply {
                 background = rounded(context.color(R.color.accent_pulse), context.dp(5))
             }, FrameLayout.LayoutParams(context.dp(10), context.dp(10), Gravity.TOP or Gravity.END).apply {
                 setMargins(0, context.dp(8), context.dp(8), 0)
             })
-            setOnClickListener { actions.play(listOf(song), 0) }
+            setOnClickListener {
+                if (song != null) actions.play(listOf(song), 0) else card?.let(actions::open)
+            }
             setOnLongClickListener {
-                actions.menu(song, it)
+                if (song != null) actions.menu(song, it) else card?.let { c -> actions.cardMenu(c, it) }
                 true
             }
         }
@@ -344,24 +378,22 @@ private class ShelfHolder(context: Context, private val actions: HomeActions) :
             addView(context.line(section.title, 24f, R.color.accent_pulse, bold = true, lines = 2))
         }, LinearLayout.LayoutParams(0, -2, 1f))
 
-        val page = section.browseId?.let { HomeChip(section.title, section.params, it) }
-        val action: (() -> Unit)?
+        val action: () -> Unit
         val glyph: Int
+        header.setOnClickListener { actions.seeAll(section) }
         when {
             section.kind == "forgotten" -> {
                 glyph = R.drawable.ic_shuffle
                 action = { actions.play(section.songs.shuffled(), 0) }
             }
-            section.kind == "quick_picks" || (section.isGrid && section.songs.isNotEmpty()) -> {
+            section.isGrid && section.songs.isNotEmpty() -> {
                 glyph = R.drawable.ic_play
                 action = { actions.play(section.songs, 0) }
             }
-            page != null -> {
+            else -> {
                 glyph = R.drawable.ic_chevron_down
-                action = { actions.browse(page) }
-                header.setOnClickListener { actions.browse(page) }
+                action = { actions.seeAll(section) }
             }
-            else -> return
         }
         header.addView(context.icon(glyph, context.color(R.color.accent_on_pill), context.dp(6)).apply {
             background = rounded(context.color(R.color.accent_pulse), context.dp(16))
@@ -393,7 +425,9 @@ private class ShelfHolder(context: Context, private val actions: HomeActions) :
             view.addView(context.artwork(song.thumbnailUrl, context.dp(6)), context.dp(48), context.dp(48))
             view.addView(LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                addView(context.line(song.title, 14.5f, R.color.text_primary, bold = true))
+                addView(context.line(song.title, 14.5f, R.color.text_primary, bold = true).also {
+                    HomeNowPlaying.tag(it, song.url)
+                })
                 addView(context.line(song.artist, 12.5f, R.color.text_secondary).apply {
                     setPadding(0, context.dp(5), 0, 0)
                 })
@@ -436,6 +470,7 @@ private class ShelfHolder(context: Context, private val actions: HomeActions) :
             )
             val title = context.line(song?.title ?: card?.title.orEmpty(), 13.5f, R.color.text_primary, bold = true)
             val subtitle = context.line(song?.artist ?: card?.subtitle.orEmpty(), 12f, R.color.text_secondary)
+            song?.let { HomeNowPlaying.tag(title, it.url) }
             listOf(title, subtitle).forEachIndexed { i, text ->
                 if (artist) text.gravity = Gravity.CENTER_HORIZONTAL
                 view.addView(text, LinearLayout.LayoutParams(size, -2).apply {
@@ -446,8 +481,8 @@ private class ShelfHolder(context: Context, private val actions: HomeActions) :
                 if (song != null) actions.play(listOf(song), 0) else card?.let(actions::open)
             }
             view.setOnLongClickListener {
-                song?.let { s -> actions.menu(s, it) }
-                song != null
+                if (song != null) actions.menu(song, it) else card?.let { c -> actions.cardMenu(c, it) }
+                true
             }
         }
     }
@@ -470,8 +505,11 @@ private class ShelfHolder(context: Context, private val actions: HomeActions) :
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(context.dp(14), 0, context.dp(14), 0)
                 background = rounded(context.color(R.color.surface_elevated), context.dp(8))
-                setOnClickListener { actions.browse(mood) }
+                setOnClickListener { actions.seeAll(mood.asSection()) }
             }, -1, -1)
         }
     }
 }
+
+private fun HomeChip.asSection() =
+    HomeSection(title, emptyList(), emptyList(), browseId = browseId, params = params)

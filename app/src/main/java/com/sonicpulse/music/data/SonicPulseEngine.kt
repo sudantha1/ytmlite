@@ -30,6 +30,7 @@ import io.ktor.http.URLProtocol
 import io.ktor.http.Url
 import io.ktor.http.isSuccess
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -138,7 +139,8 @@ data class HomePageData(
     val chips: List<HomeChip>,
     val speedDialSongs: List<SongItem>,
     val sections: List<HomeSection>,
-    val continuation: String? = null
+    val continuation: String? = null,
+    val speedDialCards: List<BrowseCardItem> = emptyList()
 )
 
 enum class SearchFilterType(val label: String, val params: String?) {
@@ -459,15 +461,101 @@ object SonicPulseEngine {
             if (songs.isNotEmpty() || section.cards.isNotEmpty()) sections += section.copy(songs = songs)
         }
 
-        val moods = fetchMoods()
+        val (explore, community, discover, moods) = coroutineScope {
+            val explore = async { optional { getBrowsePage("FEmusic_explore") }.orEmpty() }
+            val community = async { optional { communityPlaylists(api, history + favorites) }.orEmpty() }
+            val discover = async { optional { dailyDiscover(favorites + history) }.orEmpty() }
+            val moods = async { optional { fetchMoods() }.orEmpty() }
+            HomeExtras(explore.await(), community.await(), discover.await(), moods.await())
+        }
+        if (discover.isNotEmpty()) {
+            val at = sections.indexOfFirst { it.kind == "quick_picks" } + 1
+            sections.add(at, HomeSection("Daily discover", discover, emptyList(), isGrid = true))
+        }
+        val titles = sections.mapTo(HashSet()) { it.title.lowercase() }
+        explore.filter { it.moods.isEmpty() && titles.add(it.title.lowercase()) }.forEach { sections += it }
+        if (community.isNotEmpty() && sections.none { it.title.contains("community", ignoreCase = true) }) {
+            sections += HomeSection("From the community", emptyList(), community)
+        }
         if (moods.isNotEmpty()) {
             sections += HomeSection(
                 "Moods & genres", emptyList(), emptyList(), moods = moods,
                 browseId = "FEmusic_moods_and_genres"
             )
         }
-        return raw.copy(speedDialSongs = speedDial.values.toList(), sections = sections)
+        val cards = sections.filter { it.moods.isEmpty() }.flatMap { it.cards.take(3) }
+            .distinctBy { it.browseId }.take(8)
+        return raw.copy(speedDialSongs = speedDial.values.toList(), sections = sections, speedDialCards = cards)
     }
+
+    private data class HomeExtras(
+        val explore: List<HomeSection>,
+        val community: List<BrowseCardItem>,
+        val discover: List<SongItem>,
+        val moods: List<HomeChip>
+    )
+
+    /** One optional shelf: it is left out rather than holding up or failing the whole feed. */
+    private suspend fun <T> optional(block: suspend () -> T): T? = try {
+        withTimeoutOrNull(9_000L) { block() }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w(TAG, "Home shelf failed: ${e.message}")
+        null
+    }
+
+    private suspend fun communityPlaylists(api: List<HomeSection>, played: List<SongItem>): List<BrowseCardItem> {
+        val served = api.filter { it.title.contains("community", ignoreCase = true) }.flatMap { it.cards }
+        if (served.isNotEmpty()) return served
+        // No such shelf from the server, so search playlists made around the most played artists.
+        val artists = played.map { it.artist.substringBefore(',').trim() }.filter { it.isNotEmpty() }
+            .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.take(3).map { it.key }
+        return artists.flatMap { artist ->
+            search(artist, SearchFilterType.PLAYLISTS)
+                .filterIsInstance<SearchResultItem.Collection>().take(6).map { it.card }
+        }.distinctBy { it.browseId }
+    }
+
+    /** New songs related to a few favourites; the pick of seeds changes once a day. */
+    private suspend fun dailyDiscover(played: List<SongItem>): List<SongItem> = coroutineScope {
+        val known = played.mapTo(HashSet()) { it.videoId }
+        val day = System.currentTimeMillis() / 86_400_000L
+        played.filter { it.videoId.isNotBlank() }.distinctBy { it.videoId }
+            .shuffled(kotlin.random.Random(day)).take(4)
+            .map { seed ->
+                async {
+                    optional { getRadioQueue(videoId = seed.videoId).songs }.orEmpty()
+                        .filter { it.videoId !in known }.take(5)
+                }
+            }
+            .flatMap { it.await() }
+            .distinctBy { it.videoId }
+    }
+
+    /** A "see all" or mood page: every shelf and grid on it. */
+    suspend fun getBrowsePage(browseId: String, params: String? = null): List<HomeSection> =
+        withContext(Dispatchers.IO) {
+            ensureVisitorDataIfNeeded()
+            val response = innerTube.browse(
+                YouTubeClient.WEB_REMIX,
+                browseId = browseId,
+                params = params,
+                setLogin = AccountPrefs.isLoggedIn()
+            )
+            check(response.status.isSuccess()) { "Request failed (HTTP ${response.status.value})" }
+            val text = response.bodyAsTextLimited(FEED_LIMIT_BYTES)
+            val page = parseHomePage(NetworkClient.sharedJson.parseToJsonElement(text).jsonObject)
+            val sections = page.sections.toMutableList()
+            var next = page.continuation
+            var pages = 0
+            while (next != null && pages++ < 3) {
+                val (more, token) = optional { getHomeContinuation(next!!) } ?: break
+                sections += more
+                next = token
+            }
+            sections
+        }
 
     private suspend fun fetchMoods(): List<HomeChip> = try {
         val response = innerTube.browse(YouTubeClient.WEB_REMIX, browseId = "FEmusic_moods_and_genres")
@@ -511,7 +599,7 @@ object SonicPulseEngine {
             parseShelfObject(obj)?.let { sections.add(it) }
         }
         val nextToken = extractContinuationToken(cont)
-        sections.filter { it.songs.isNotEmpty() || it.cards.isNotEmpty() } to nextToken
+        sections.filter { it.songs.isNotEmpty() || it.cards.isNotEmpty() || it.moods.isNotEmpty() } to nextToken
     }
 
     // ---- Search, Letter-by-Letter Suggestions & Bidirectional Google Search History ----
@@ -1505,27 +1593,6 @@ object SonicPulseEngine {
 
         val continuation = sectionList?.let { extractContinuationToken(it) }
 
-        // Browse pages such as "new releases" or a mood are grids rather than carousels.
-        if (sections.isEmpty()) {
-            findAllObjects(root, "gridRenderer").forEach { grid ->
-                val cards = mutableListOf<BrowseCardItem>()
-                val songs = mutableListOf<SongItem>()
-                (grid["items"] as? JsonArray)?.forEach { item ->
-                    val twoRow = (item as? JsonObject)?.get("musicTwoRowItemRenderer") as? JsonObject
-                        ?: return@forEach
-                    parseTwoRowSong(twoRow)?.let(songs::add)
-                        ?: parseTwoRowCard(twoRow, includeArtists = true)?.let(cards::add)
-                }
-                val title = ((grid["header"] as? JsonObject)?.get("gridHeaderRenderer") as? JsonObject)
-                    ?.get("title").runText() ?: "Browse"
-                if (songs.isNotEmpty() || cards.isNotEmpty()) sections.add(HomeSection(title, songs, cards))
-            }
-        }
-        val moods = if (sections.isEmpty()) parseMoods(root) else emptyList()
-        if (moods.isNotEmpty()) {
-            sections.add(HomeSection("Moods & genres", emptyList(), emptyList(), moods = moods))
-        }
-
         return HomePageData(
             chips = chips.distinctBy { it.title },
             speedDialSongs = emptyList(),
@@ -1550,6 +1617,20 @@ object SonicPulseEngine {
     }
 
     private fun parseShelfObject(obj: JsonObject): HomeSection? {
+        val grid = obj["gridRenderer"] as? JsonObject
+        if (grid != null) {
+            val cards = mutableListOf<BrowseCardItem>()
+            val songs = mutableListOf<SongItem>()
+            (grid["items"] as? JsonArray)?.forEach { item ->
+                val twoRow = (item as? JsonObject)?.get("musicTwoRowItemRenderer") as? JsonObject ?: return@forEach
+                parseTwoRowSong(twoRow)?.let(songs::add)
+                    ?: parseTwoRowCard(twoRow, includeArtists = true)?.let(cards::add)
+            }
+            val title = ((grid["header"] as? JsonObject)?.get("gridHeaderRenderer") as? JsonObject)
+                ?.get("title").runText().orEmpty()
+            return HomeSection(title, songs, cards, moods = parseMoods(grid))
+        }
+
         val carousel = obj["musicCarouselShelfRenderer"] as? JsonObject
         if (carousel != null) {
             val headerObj = (carousel["header"] as? JsonObject)?.let { h ->
