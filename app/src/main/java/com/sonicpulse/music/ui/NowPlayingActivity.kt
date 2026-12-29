@@ -1235,128 +1235,33 @@ class NowPlayingActivity : AppCompatActivity() {
         paintToggle(actionRepeat, ivRepeat, repeatMode != Player.REPEAT_MODE_OFF)
     }
 
+    /** The ⋮ menu, laid out like Metrolist's player menu. */
     private fun showSongOptions() {
-        val song = currentSong()
-        val task = song?.let { com.sonicpulse.music.download.SongDownloadManager.getTask(it.videoId) }
-        val (downloadLabel, downloadIcon) = when (task?.status) {
-            com.sonicpulse.music.download.DownloadStatus.DOWNLOADING -> {
-                val pct = task.progressPercent
-                val label = if (pct >= 0) "Downloading ($pct%) • Pause" else "Downloading… • Pause"
-                label to R.drawable.ic_pause
-            }
-            com.sonicpulse.music.download.DownloadStatus.TAGGING ->
-                "Saving to Music…" to R.drawable.ic_download
-            com.sonicpulse.music.download.DownloadStatus.QUEUED ->
-                "Queued • Pause download" to R.drawable.ic_pause
-            com.sonicpulse.music.download.DownloadStatus.PAUSED -> {
-                val pct = task.progressPercent
-                val label = if (pct >= 0) "Paused ($pct%) • Resume" else "Resume download"
-                label to R.drawable.ic_play
-            }
-            com.sonicpulse.music.download.DownloadStatus.FAILED ->
-                "Download failed • Retry" to R.drawable.ic_download
-            com.sonicpulse.music.download.DownloadStatus.COMPLETED ->
-                "Downloaded • Remove" to R.drawable.ic_download_done
-            null -> "Download" to R.drawable.ic_download
+        val song = currentSong() ?: return
+        val controller = mediaController ?: return
+        val task = com.sonicpulse.music.download.SongDownloadManager.getTask(song.videoId)
+        val download = when (task?.status) {
+            com.sonicpulse.music.download.DownloadStatus.COMPLETED -> "Remove download"
+            com.sonicpulse.music.download.DownloadStatus.DOWNLOADING -> "Downloading… tap to pause"
+            com.sonicpulse.music.download.DownloadStatus.QUEUED -> "Queued… tap to pause"
+            com.sonicpulse.music.download.DownloadStatus.TAGGING -> "Saving…"
+            com.sonicpulse.music.download.DownloadStatus.PAUSED -> "Resume download"
+            com.sonicpulse.music.download.DownloadStatus.FAILED -> "Retry download"
+            null -> "Download"
         }
-
-        SoundState.init(applicationContext)
-        val studioLabel = if (SoundState.enabled) {
-            "Sound Studio • ${SoundState.activePresetLabel()}"
-        } else {
-            "Sound Studio (Effects)"
-        }
-        val videoQualLabel = "Video quality • ${AccountPrefs.videoQuality.badge}"
-        val actions = mutableListOf(
-            "studio" to (studioLabel to R.drawable.ic_tune),
-            "video_quality" to (videoQualLabel to R.drawable.ic_music_video),
-            "download" to (downloadLabel to downloadIcon),
-            "details" to ("Song details" to R.drawable.ic_lyrics),
-            "radio" to ("Start radio" to R.drawable.ic_trending),
-            "playlist" to ("Add to playlist" to R.drawable.ic_add),
-            "share" to ("Share" to R.drawable.ic_share),
-            "sleep" to ("Sleep timer" to R.drawable.ic_timer),
-            "queue" to ("Up next" to R.drawable.ic_queue),
-        )
-        val sheet = BottomSheetDialog(this)
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(22), dp(10), dp(22), dp(24))
-            background = android.graphics.drawable.GradientDrawable().apply {
-                val radius = dp(28).toFloat()
-                cornerRadii = floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f)
-                setColor(ContextCompat.getColor(this@NowPlayingActivity, R.color.surface_dark))
+        PlayerMenu(this, song, controller, ambientSurface, ambientAccent, lifecycleScope, download, object : PlayerMenu.Host {
+            override fun startRadio() = startRadioFromCurrentSong()
+            override fun addToPlaylist() = showAddToPlaylist()
+            override fun share() {
+                btnShare.performClick()
             }
-        }
-        val handle = View(this).apply {
-            background = android.graphics.drawable.GradientDrawable().apply {
-                cornerRadius = dp(3).toFloat()
-                setColor(ContextCompat.getColor(this@NowPlayingActivity, R.color.text_muted))
-            }
-        }
-        content.addView(handle, LinearLayout.LayoutParams(dp(36), dp(4)).apply {
-            gravity = Gravity.CENTER
-            bottomMargin = dp(16)
-        })
-        content.addView(TextView(this).apply {
-            text = tvTitle.text.ifBlank { "Now playing" }
-            textSize = 20f
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            setTextColor(ContextCompat.getColor(this@NowPlayingActivity, R.color.text_primary))
-            setPadding(0, 0, 0, dp(10))
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-        })
-        actions.forEach { (id, pair) ->
-            val (label, icon) = pair
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                isClickable = true
-                isFocusable = true
-                background = android.util.TypedValue().let { value ->
-                    theme.resolveAttribute(android.R.attr.selectableItemBackground, value, true)
-                    getDrawable(value.resourceId)
-                }
-                setPadding(dp(10), 0, dp(10), 0)
-                setOnClickListener {
-                    sheet.dismiss()
-                    when (id) {
-                        "studio" -> showSoundStudioSheet()
-                        "video_quality" -> showVideoQualityBottomSheet()
-                        "download" -> handleDownloadOptionClick(song)
-                        "details" -> showSongDetails()
-                        "radio" -> startRadioFromCurrentSong()
-                        "playlist" -> showAddToPlaylist()
-                        "share" -> btnShare.performClick()
-                        "sleep" -> showSleepTimerDialog()
-                        "queue" -> showQueueBottomSheet()
-                    }
-                }
-            }
-            val iconTint = when {
-                id == "studio" && SoundState.enabled -> ContextCompat.getColor(this@NowPlayingActivity, R.color.studio_cyan)
-                id == "video_quality" && VideoPlaybackState.isVideoMode.value -> ambientAccent
-                id == "download" && task?.status == com.sonicpulse.music.download.DownloadStatus.COMPLETED -> Color.parseColor("#FFB74D")
-                else -> ContextCompat.getColor(this@NowPlayingActivity, R.color.text_secondary)
-            }
-            val image = ImageView(this).apply {
-                setImageResource(icon)
-                ImageViewCompat.setImageTintList(this, ColorStateList.valueOf(iconTint))
-                contentDescription = null
-            }
-            row.addView(image, LinearLayout.LayoutParams(dp(24), dp(24)))
-            row.addView(TextView(this).apply {
-                text = label
-                textSize = 16f
-                setTextColor(ContextCompat.getColor(this@NowPlayingActivity, R.color.text_primary))
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(18), 0, 0, 0)
-            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
-            content.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(50)))
-        }
-        sheet.setContentView(content)
-        sheet.show()
+            override fun songDetails() = showSongDetails()
+            override fun download() = handleDownloadOptionClick(song)
+            override fun sleepTimer() = showSleepTimerDialog()
+            override fun soundStudio() = showSoundStudioSheet()
+            override fun videoQuality() = showVideoQualityBottomSheet()
+            override fun upNext() = showQueueBottomSheet()
+        }).show()
     }
 
     private fun showSoundStudioSheet() {

@@ -89,6 +89,7 @@ import com.sonicpulse.music.ui.HomeFeedAdapter
 import com.sonicpulse.music.data.HomePrefs
 import com.sonicpulse.music.ui.HomeNowPlaying
 import com.sonicpulse.music.ui.HomePages
+import com.sonicpulse.music.ui.ArtistActivity
 import com.sonicpulse.music.ui.RecognitionActivity
 import com.sonicpulse.music.ui.LibraryAdapter
 import com.sonicpulse.music.ui.LibraryItem
@@ -1745,6 +1746,10 @@ class MainActivity : AppCompatActivity() {
      * row work, so any playlist or album can be played start-to-finish or from a single track.
      */
     private fun openCollectionSheet(card: BrowseCardItem) {
+        if (card.isArtist && card.browseId.startsWith("UC")) {
+            startActivity(ArtistActivity.intent(this, card.browseId, card.title))
+            return
+        }
         val dialog = BottomSheetDialog(this)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL

@@ -279,6 +279,16 @@ class PlaybackService : MediaSessionService() {
                     if (player.playWhenReady) armStallWatchdog()
                     return
                 }
+                // Autoplay passes over disliked songs and blocked artists; picking one by hand still plays it.
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && mediaItem != null &&
+                    player.hasNextMediaItem() && com.sonicpulse.music.data.BlockedStore.isBlocked(
+                        SongItem.extractVideoId(mediaItem.mediaId),
+                        mediaItem.mediaMetadata.artist?.toString().orEmpty()
+                    )
+                ) {
+                    player.seekToNextMediaItem()
+                    return
+                }
                 backgroundPrefetchJob?.cancel()
                 VideoPlaybackState.livePlaybackPositionMs = 0L
 
