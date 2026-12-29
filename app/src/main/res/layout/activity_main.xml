@@ -40,39 +40,24 @@
                 android:paddingTop="12dp"
                 android:paddingBottom="10dp">
 
-                <LinearLayout
+                <ImageView
+                    android:layout_width="30dp"
+                    android:layout_height="30dp"
+                    android:layout_marginEnd="8dp"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_music_note"
+                    app:tint="@color/accent_pulse" />
+
+                <TextView
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:orientation="vertical">
-
-                    <TextView
-                        android:id="@+id/tvHomeGreeting"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:ellipsize="marquee"
-                        android:marqueeRepeatLimit="marquee_forever"
-                        android:scrollHorizontally="true"
-                        android:singleLine="true"
-                        android:text="Good morning"
-                        android:textColor="@color/text_primary"
-                        android:textSize="27sp"
-                        android:letterSpacing="-0.02"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/tvHomeSubtitle"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="1dp"
-                        android:ellipsize="marquee"
-                        android:marqueeRepeatLimit="marquee_forever"
-                        android:scrollHorizontally="true"
-                        android:singleLine="true"
-                        android:text="Your mix is ready"
-                        android:textColor="@color/text_muted"
-                        android:textSize="12.5sp" />
-                </LinearLayout>
+                    android:ellipsize="end"
+                    android:singleLine="true"
+                    android:text="SonicPulse"
+                    android:textColor="@color/text_primary"
+                    android:textSize="22sp"
+                    android:textStyle="bold" />
 
                 <ImageButton
                     android:id="@+id/btnHomeSettings"

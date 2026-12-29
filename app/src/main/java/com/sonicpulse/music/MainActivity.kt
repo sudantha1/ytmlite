@@ -82,7 +82,11 @@ import com.sonicpulse.music.player.PlaybackService
 import com.sonicpulse.music.ui.AppDialogs
 import com.sonicpulse.music.ui.startMarqueeOnOverflow
 import com.sonicpulse.music.ui.ChipAdapter
+import com.sonicpulse.music.ui.HomeActions
+import com.sonicpulse.music.ui.RowAction
+import com.sonicpulse.music.ui.RowMenu
 import com.sonicpulse.music.ui.HomeFeedAdapter
+import com.sonicpulse.music.data.SpeedDialPins
 import com.sonicpulse.music.ui.LibraryAdapter
 import com.sonicpulse.music.ui.LibraryItem
 import com.sonicpulse.music.ui.LoginActivity
@@ -194,8 +198,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnDockPlayPause: ImageButton
     private lateinit var btnDockNext: ImageButton
     private lateinit var btnDockSearch: ImageButton
-    private lateinit var tvHomeGreeting: TextView
-    private lateinit var tvHomeSubtitle: TextView
     private lateinit var ivMiniThumb: ImageView
     private lateinit var tvMiniTitle: TextView
     private lateinit var tvMiniArtist: TextView
@@ -218,6 +220,8 @@ class MainActivity : AppCompatActivity() {
     private var favoriteUrls: Set<String> = emptySet()
     private var homeChips: List<HomeChip> = emptyList()
     private var activeHomeChipIndex = -1
+    private var temporaryHomeChip: HomeChip? = null
+    private var homeSpeedDialPool: List<SongItem> = emptyList()
     private var currentSpeedDial: List<SongItem> = emptyList()
     private val currentHomeSections = mutableListOf<HomeSection>()
     private var homeContinuation: String? = null
@@ -360,7 +364,6 @@ class MainActivity : AppCompatActivity() {
         setupAdapters()
         setupBottomNavActions()
         installDockCollapse()
-        updateGreeting()
         setupListeners()
         setupPredictiveBack()
         refreshFavoriteUrls()
@@ -391,7 +394,6 @@ class MainActivity : AppCompatActivity() {
             mediaController = controller
             controller.addListener(playerListener)
             pushSoundState()
-            updateGreeting()
         syncMiniPlayerWithController()
         }, ContextCompat.getMainExecutor(this))
 
@@ -470,8 +472,6 @@ class MainActivity : AppCompatActivity() {
         btnDockPlayPause = findViewById(R.id.btnDockPlayPause)
         btnDockNext = findViewById(R.id.btnDockNext)
         btnDockSearch = findViewById(R.id.btnDockSearch)
-        tvHomeGreeting = findViewById(R.id.tvHomeGreeting)
-        tvHomeSubtitle = findViewById(R.id.tvHomeSubtitle)
 
         miniPlayer = findViewById(R.id.miniPlayer)
         ivMiniThumb = findViewById(R.id.ivMiniThumb)
@@ -516,6 +516,7 @@ class MainActivity : AppCompatActivity() {
                         lastSearchQuery = ""
                         showRecentSearchesState()
                     }
+                    currentTab == MainTab.HOME && activeHomeChipIndex >= 0 -> closeHomeFilter()
                     currentTab != MainTab.HOME -> {
                         switchTab(MainTab.HOME)
                     }
@@ -532,23 +533,26 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupAdapters() {
         homeChipAdapter = ChipAdapter { index ->
-            if (index == activeHomeChipIndex) {
-                activeHomeChipIndex = -1
-                homeChipAdapter.submit(homeChips.map { it.title }, -1)
-                loadHomeFeed(force = true, chip = null)
+            val chip = homeChips.getOrNull(index)
+            if (index == activeHomeChipIndex || chip == null) {
+                closeHomeFilter()
             } else {
-                activeHomeChipIndex = index
-                homeChipAdapter.submit(homeChips.map { it.title }, index)
-                loadHomeFeed(force = true, chip = homeChips.getOrNull(index))
+                temporaryHomeChip?.let { temp -> homeChips = homeChips.filterNot { it == temp } }
+                temporaryHomeChip = null
+                activeHomeChipIndex = homeChips.indexOf(chip)
+                homeChipAdapter.submit(homeChips.map { it.title }, activeHomeChipIndex)
+                loadHomeFeed(force = true, chip = chip)
             }
         }
         rvHomeChips.layoutManager = LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
         rvHomeChips.adapter = homeChipAdapter
 
-        homeFeedAdapter = HomeFeedAdapter(
-            onSongClick = { songs, idx -> playQueue(songs, idx) },
-            onCollectionClick = { card -> openCollectionSheet(card) }
-        )
+        homeFeedAdapter = HomeFeedAdapter(object : HomeActions {
+            override fun play(songs: List<SongItem>, index: Int) = playQueue(songs, index)
+            override fun open(card: BrowseCardItem) = openCollectionSheet(card)
+            override fun browse(page: HomeChip) = openHomePage(page)
+            override fun menu(song: SongItem, anchor: View) = showHomeSongMenu(song, anchor)
+        })
         val homeLm = LinearLayoutManager(this)
         rvHomeFeed.layoutManager = homeLm
         rvHomeFeed.adapter = homeFeedAdapter
@@ -845,7 +849,6 @@ class MainActivity : AppCompatActivity() {
 
         when (tab) {
             MainTab.HOME -> {
-                updateGreeting()
                 if (!homeLoadedFromNetwork) loadHomeFeed(force = false)
             }
             MainTab.EFFECTS -> ensureSoundTab().refresh()
@@ -876,7 +879,8 @@ class MainActivity : AppCompatActivity() {
             rvHomeChips.visibility = View.VISIBLE
             homeChipAdapter.submit(homeChips.map { it.title }, activeHomeChipIndex)
         }
-        currentSpeedDial = data.speedDialSongs
+        homeSpeedDialPool = data.speedDialSongs
+        currentSpeedDial = if (isChipFiltered) data.speedDialSongs else pinnedFirst(data.speedDialSongs)
         currentHomeSections.clear()
         currentHomeSections.addAll(data.sections)
         homeContinuation = data.continuation
@@ -899,6 +903,64 @@ class MainActivity : AppCompatActivity() {
                 showLoadingFooter = false
             )
         }
+    }
+
+    private fun pinnedFirst(pool: List<SongItem>): List<SongItem> {
+        val pins = SpeedDialPins.list(this)
+        homeFeedAdapter.pinnedIds = pins.mapTo(HashSet()) { it.videoId }
+        return (pins + pool).distinctBy { it.videoId }.take(26)
+    }
+
+    /** "See all" and mood pages open in the feed, shown as a selected chip so it can be tapped away. */
+    private fun openHomePage(page: HomeChip) {
+        val id = page.browseId.orEmpty()
+        if (!id.startsWith("FEmusic_")) {
+            openCollectionSheet(
+                BrowseCardItem(
+                    browseId = id, title = page.title, subtitle = "", thumbnailUrl = null,
+                    isArtist = id.startsWith("UC")
+                )
+            )
+            return
+        }
+        homeChips = listOf(page) + homeChips.filterNot { it == temporaryHomeChip }
+        temporaryHomeChip = page
+        activeHomeChipIndex = 0
+        rvHomeChips.visibility = View.VISIBLE
+        homeChipAdapter.submit(homeChips.map { it.title }, 0)
+        rvHomeChips.scrollToPosition(0)
+        rvHomeFeed.scrollToPosition(0)
+        loadHomeFeed(force = true, chip = page)
+    }
+
+    private fun closeHomeFilter() {
+        temporaryHomeChip?.let { temp -> homeChips = homeChips.filterNot { it == temp } }
+        temporaryHomeChip = null
+        activeHomeChipIndex = -1
+        homeChipAdapter.submit(homeChips.map { it.title }, -1)
+        rvHomeFeed.scrollToPosition(0)
+        loadHomeFeed(force = true, chip = null)
+    }
+
+    private fun showHomeSongMenu(song: SongItem, anchor: View) {
+        val tint = getColor(R.color.text_primary)
+        val pinned = SpeedDialPins.list(this).any { it.videoId == song.videoId }
+        val liked = song.url in favoriteUrls
+        RowMenu.show(this, anchor, listOf(
+            RowAction("Play", R.drawable.ic_play, tint) { playQueue(listOf(song), 0) },
+            RowAction(if (pinned) "Unpin from speed dial" else "Pin to speed dial", R.drawable.ic_add, tint) {
+                SpeedDialPins.toggle(this, song)
+                if (!homeFeedIsFiltered) {
+                    currentSpeedDial = pinnedFirst(homeSpeedDialPool)
+                    homeFeedAdapter.submit(currentSpeedDial, currentHomeSections.toList())
+                }
+            },
+            RowAction(
+                if (liked) "Remove from liked" else "Like",
+                if (liked) R.drawable.ic_heart_filled else R.drawable.ic_heart_outline,
+                tint
+            ) { toggleFavorite(song) }
+        ))
     }
 
     private fun loadHomeFeed(force: Boolean, chip: HomeChip? = null) {
@@ -2277,30 +2339,6 @@ class MainActivity : AppCompatActivity() {
     // ================= TIME BASED GREETING =================
 
     /** "Good morning / afternoon / evening" + first name, refreshed whenever Home is shown. */
-    private fun updateGreeting() {
-        val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
-        val greeting = when (hour) {
-            in 5..11 -> "Good morning"
-            in 12..16 -> "Good afternoon"
-            in 17..20 -> "Good evening"
-            else -> "Good night"
-        }
-        val firstName = AccountPrefs.accountName.trim()
-            .substringBefore(' ')
-            .takeIf { it.isNotBlank() && it.length <= 18 }
-        tvHomeGreeting.text = firstName?.let { "$greeting, $it" } ?: greeting
-        // The greeting plus a name is routinely wider than the header column, and the name is the
-        // whole point of it — scrolling beats hiding the personal part behind an ellipsis.
-        tvHomeGreeting.startMarqueeOnOverflow()
-
-        val playing = mediaController?.mediaMetadata?.title?.toString()?.takeIf { it.isNotBlank() }
-        tvHomeSubtitle.text = when {
-            playing != null -> "Playing • $playing"
-            AccountPrefs.isLoggedIn() -> "Synced with your YouTube Music account"
-            else -> "Sign in to sync likes, history and playlists"
-        }
-        tvHomeSubtitle.startMarqueeOnOverflow()
-    }
 
     private fun syncPlayIcons() {
         val c = mediaController
@@ -2322,7 +2360,6 @@ class MainActivity : AppCompatActivity() {
             navBar.visibility = View.VISIBLE
             navBar.alpha = 1f
             navBar.translationY = 0f
-            updateGreeting()
             return
         }
         if (!dockCollapsed) miniPlayer.visibility = View.VISIBLE

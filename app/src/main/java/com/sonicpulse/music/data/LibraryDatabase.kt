@@ -249,6 +249,18 @@ class LibraryDatabase private constructor(context: Context) :
         "SELECT url, title, artist, thumbnail_url, duration_sec FROM history ORDER BY played_at DESC"
     )
 
+    /** Most played among what was heard in the last two weeks. */
+    fun getKeepListening(): List<SongItem> = querySongs(
+        "SELECT url, title, artist, thumbnail_url, duration_sec FROM history " +
+            "WHERE played_at >= ${System.currentTimeMillis() - RECENT_MS} ORDER BY play_count DESC, played_at DESC LIMIT 20"
+    )
+
+    /** Played repeatedly, but not for two weeks. */
+    fun getForgottenFavorites(): List<SongItem> = querySongs(
+        "SELECT url, title, artist, thumbnail_url, duration_sec FROM history " +
+            "WHERE played_at < ${System.currentTimeMillis() - RECENT_MS} AND play_count > 1 ORDER BY play_count DESC LIMIT 20"
+    )
+
     fun getTopPlayedSongs(limit: Int = 100): List<SongItem> = querySongs(
         "SELECT url, title, artist, thumbnail_url, duration_sec FROM history ORDER BY play_count DESC, played_at DESC LIMIT $limit"
     )
@@ -488,6 +500,8 @@ class LibraryDatabase private constructor(context: Context) :
 
         @Volatile
         private var instance: LibraryDatabase? = null
+
+        private const val RECENT_MS = 14L * 24 * 60 * 60 * 1000
 
         fun get(context: Context): LibraryDatabase {
             return instance ?: synchronized(this) {
