@@ -122,6 +122,9 @@ class SettingsActivity : AppCompatActivity() {
         setupVideoQualityOptions()
         setupCacheControls()
         setupResumeRow()
+        findViewById<TextView>(R.id.btnLyricsSettings).setOnClickListener {
+            startActivity(android.content.Intent(this, LyricsSettingsActivity::class.java))
+        }
     }
 
     override fun onResume() {

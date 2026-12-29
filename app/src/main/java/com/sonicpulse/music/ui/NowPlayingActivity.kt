@@ -59,10 +59,13 @@ import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.common.util.concurrent.ListenableFuture
 import com.sonicpulse.music.R
+import com.sonicpulse.music.data.lyrics.LyricsQuery
+import com.sonicpulse.music.data.lyrics.LyricsRepository
+import com.sonicpulse.music.data.lyrics.LyricsResult
+import com.sonicpulse.music.data.lyrics.LyricsSettings
 import com.sonicpulse.music.data.AccountPrefs
 import com.sonicpulse.music.data.BrowseCardItem
 import com.sonicpulse.music.data.LibraryDatabase
-import com.sonicpulse.music.data.LyricsResult
 import com.sonicpulse.music.data.SongItem
 import com.sonicpulse.music.data.SonicPulseEngine
 import com.sonicpulse.music.data.VideoQuality
@@ -378,6 +381,8 @@ class NowPlayingActivity : AppCompatActivity() {
         lastShownStatusNonce = VideoPlaybackState.statusMessage.value?.first ?: 0L
         surfaceAttachFrameSeq = VideoPlaybackState.renderedFrameSeq.value
         hasRenderedFrameOnThisSurface = false
+        // Lyrics settings may have changed while this screen was away.
+        loadedLyricsSongId = ""
         VideoPlaybackState.attachTextureView(tvVideoSurface)
         tvVideoQualityChip.text = VideoPlaybackState.activeVideo.value?.resolutionLabel
             ?: AccountPrefs.videoQuality.badge
@@ -728,6 +733,7 @@ class NowPlayingActivity : AppCompatActivity() {
             fadeOutVideoPoster()
         }
         updateVideoContainerBounds()
+        refreshLyrics()
     }
 
     private fun fadeOutVideoPoster() {
@@ -1083,39 +1089,7 @@ class NowPlayingActivity : AppCompatActivity() {
             loadArtworkWithFallback(artUrl, fallbackUrl)
         }
 
-        if (canonicalId != loadedLyricsSongId) {
-            loadedLyricsSongId = canonicalId
-            currentLyrics = null
-            lastDisplayedLyricIndex = -2
-            tvLiveLyricLine.animate().cancel()
-            tvLiveLyricLine.text = ""
-            tvLiveLyricLine.visibility = View.GONE
-            liveLyricsJob?.cancel()
-            if (canonicalId.isNotBlank()) {
-                val cached = SonicPulseEngine.peekCachedLyrics(canonicalId)
-                if (cached != null) {
-                    currentLyrics = cached
-                    if (cached.isSynced && cached.lines.isNotEmpty()) {
-                        tvLiveLyricLine.setTextColor(ambientAccent)
-                        updateLiveLyric(mediaController?.currentPosition ?: 0L)
-                    }
-                } else {
-                    liveLyricsJob = lifecycleScope.launch {
-                        if (mediaController?.playbackState == Player.STATE_BUFFERING) {
-                            delay(1_400L)
-                        }
-                        val res = runCatching { SonicPulseEngine.getLyrics(canonicalId) }.getOrNull()
-                        if (canonicalId == loadedLyricsSongId) {
-                            currentLyrics = res
-                            if (res != null && res.isSynced && res.lines.isNotEmpty()) {
-                                tvLiveLyricLine.setTextColor(ambientAccent)
-                                updateLiveLyric(mediaController?.currentPosition ?: 0L)
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        refreshLyrics()
 
         val requestId = ++metadataRequestId
         lifecycleScope.launch {
@@ -1130,14 +1104,14 @@ class NowPlayingActivity : AppCompatActivity() {
 
     private fun updateLiveLyric(posMs: Long) {
         val lyrics = currentLyrics
-        if (lyrics == null || !lyrics.isSynced || lyrics.lines.isEmpty()) {
+        if (lyrics == null || !lyrics.isSynced || lyrics.lines.isEmpty() || !LyricsSettings.showOnPlayer) {
             if (tvLiveLyricLine.visibility != View.GONE) {
                 tvLiveLyricLine.visibility = View.GONE
             }
             return
         }
         val lines = lyrics.lines
-        val effectivePos = posMs + 140L
+        val effectivePos = posMs + 140L + LyricsSettings.totalOffsetMs(loadedLyricsSongId)
         var activeIdx = -1
         for (i in lines.indices) {
             if (lines[i].startMs <= effectivePos) {
@@ -2647,100 +2621,66 @@ class NowPlayingActivity : AppCompatActivity() {
     }
 
     private fun showLyricsBottomSheet() {
-        val currentItem = mediaController?.currentMediaItem ?: return
-        val videoId = VideoPlaybackState.canonicalSongId(currentItem)
+        val (query, fallback) = lyricsQueries() ?: return
+        LyricsSheet(this, query, fallback, ambientAccent, ambientSurface, { mediaController }) { found ->
+            currentLyrics = found
+            lastDisplayedLyricIndex = -2
+            updateLiveLyric(mediaController?.currentPosition ?: 0L)
+        }.show()
+    }
 
-        val dialog = BottomSheetDialog(this)
-        dialog.window?.setBackgroundDrawable(
-            android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
-        )
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = GradientDrawable().apply {
-                val radius = dp(28).toFloat()
-                cornerRadii = floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f)
-                setColor(ambientSurface)
+    /**
+     * What to search for. A music video that differs from the album track is looked up by its own
+     * id and length first, because its timing differs; the track is the fallback.
+     */
+    private fun lyricsQueries(): Pair<LyricsQuery, LyricsQuery?>? {
+        val c = mediaController ?: return null
+        val item = c.currentMediaItem ?: return null
+        val songId = VideoPlaybackState.canonicalSongId(item)
+        if (songId.isBlank()) return null
+        val md = item.mediaMetadata
+        val title = md.title?.toString().orEmpty()
+        val artist = md.artist?.toString().orEmpty()
+        val shownSec = md.extras?.getLong("durationSec", 0L) ?: 0L
+        val songSec = md.extras?.getLong("originDurationSec", 0L)?.takeIf { it > 0L } ?: shownSec
+        val song = LyricsQuery(songId, title, artist, songSec)
+        val video = VideoPlaybackState.activeVideo.value
+        return if (VideoPlaybackState.isVideoMode.value && video != null &&
+            video.songVideoId == songId && video.playingVideoId != songId
+        ) {
+            LyricsQuery(video.playingVideoId, title, artist, shownSec, isVideo = true) to song
+        } else {
+            song to null
+        }
+    }
+
+    private fun refreshLyrics() {
+        val queries = lyricsQueries()
+        val key = queries?.first?.videoId.orEmpty()
+        if (key == loadedLyricsSongId) return
+        loadedLyricsSongId = key
+        currentLyrics = null
+        lastDisplayedLyricIndex = -2
+        tvLiveLyricLine.animate().cancel()
+        tvLiveLyricLine.text = ""
+        tvLiveLyricLine.visibility = View.GONE
+        liveLyricsJob?.cancel()
+        val (query, fallback) = queries ?: return
+        if (!LyricsSettings.showOnPlayer) return
+        liveLyricsJob = lifecycleScope.launch {
+            if (mediaController?.playbackState == Player.STATE_BUFFERING) delay(1_400L)
+            val apply: suspend (LyricsResult) -> Unit = { found ->
+                if (key == loadedLyricsSongId) {
+                    currentLyrics = found
+                    lastDisplayedLyricIndex = -2
+                    tvLiveLyricLine.setTextColor(ambientAccent)
+                    updateLiveLyric(mediaController?.currentPosition ?: 0L)
+                }
             }
-            setPadding(dp(22), dp(16), dp(22), dp(24))
-        }
-        val title = TextView(this).apply {
-            text = "Lyrics"
-            setTextColor(Color.WHITE)
-            textSize = 19f
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            setPadding(0, 0, 0, 18)
-        }
-        root.addView(title)
-
-        val progress = ProgressBar(this).apply {
-            isIndeterminate = true
-        }
-        root.addView(progress)
-
-        val scroll = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                (resources.displayMetrics.heightPixels * 0.58f).toInt()
-            )
-            visibility = View.GONE
-        }
-        val linesContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        scroll.addView(linesContainer)
-        root.addView(scroll)
-
-        dialog.setContentView(root)
-        expandSheetToFullWidth(dialog)
-        dialog.show()
-
-        lifecycleScope.launch {
-            val result = runCatching { SonicPulseEngine.getLyrics(videoId) }.getOrNull()
-            progress.visibility = View.GONE
-            scroll.visibility = View.VISIBLE
-            if (result == null || result.lines.isEmpty()) {
-                linesContainer.addView(TextView(this@NowPlayingActivity).apply {
-                    text = "No lyrics available for this track."
-                    textSize = 16f
-                    setTextColor(getColor(R.color.text_secondary))
-                })
-            } else if (!result.isSynced) {
-                linesContainer.addView(TextView(this@NowPlayingActivity).apply {
-                    text = result.lines.joinToString("\n") { it.text }
-                    textSize = 16f
-                    setTextColor(getColor(R.color.text_primary))
-                    setLineSpacing(12f, 1.15f)
-                })
-            } else {
-                val nowPos = mediaController?.currentPosition ?: 0L
-                var activeView: View? = null
-                var activeLineIdx = -1
-                for (i in result.lines.indices) {
-                    if (result.lines[i].startMs <= nowPos + 150L) activeLineIdx = i else break
-                }
-                result.lines.forEachIndexed { idx, line ->
-                    val isNow = idx == activeLineIdx
-                    val lineView = TextView(this@NowPlayingActivity).apply {
-                        text = line.text.ifBlank { "♪" }
-                        textSize = if (isNow) 18.5f else 16.5f
-                        setTypeface(typeface, if (isNow) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
-                        setTextColor(if (isNow) ambientAccent else 0xB8FFFFFF.toInt())
-                        setPadding(0, dp(7), 0, dp(7))
-                        isClickable = true
-                        setOnClickListener {
-                            mediaController?.seekTo(line.startMs.coerceAtLeast(0L))
-                            updateLiveLyric(line.startMs)
-                            dialog.dismiss()
-                        }
-                    }
-                    if (isNow) activeView = lineView
-                    linesContainer.addView(lineView)
-                }
-                activeView?.let { target ->
-                    scroll.post {
-                        scroll.smoothScrollTo(0, (target.top - dp(90)).coerceAtLeast(0))
-                    }
-                }
+            val order = LyricsSettings.enabledOrder
+            val prefer = LyricsSettings.preferWordSync
+            if (LyricsRepository.fetch(query, order, prefer, onBetter = apply) == null && fallback != null) {
+                LyricsRepository.fetch(fallback, order, prefer, onBetter = apply)
             }
         }
     }

@@ -51,6 +51,10 @@
             android:launchMode="singleTop" />
 
         <activity
+            android:name=".ui.LyricsSettingsActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".ui.DownloadsActivity"
             android:exported="false"
             android:launchMode="singleTop"

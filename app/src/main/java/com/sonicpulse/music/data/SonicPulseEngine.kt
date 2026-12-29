@@ -3,11 +3,16 @@ package com.sonicpulse.music.data
 import android.content.Context
 import android.net.Uri
 import android.util.Log
+import com.sonicpulse.music.data.lyrics.LyricLine
+import com.sonicpulse.music.data.lyrics.LyricsRepository
+import com.sonicpulse.music.data.lyrics.LyricsResult
+import com.sonicpulse.music.data.lyrics.LyricsSettings
 import com.metrolist.innertubex.InnerTube
 import com.metrolist.innertubex.InnerTubeLogEvent
 import com.metrolist.innertubex.InnerTubeLogLevel
 import com.metrolist.innertubex.InnerTubeLogger
 import com.metrolist.innertubex.bodyAsJsonObjectLimited
+import com.metrolist.innertubex.transcriptCues
 import com.metrolist.innertubex.bodyAsTextLimited
 import com.metrolist.innertubex.cipher.PlayerConfigRepository
 import com.metrolist.innertubex.cipher.RemotePlayerConfigStore
@@ -155,18 +160,6 @@ data class RadioQueuePage(
     val continuation: String?
 )
 
-data class LyricLine(
-    val text: String,
-    val startMs: Long = 0L,
-    val endMs: Long = 0L
-)
-
-data class LyricsResult(
-    val lines: List<LyricLine>,
-    val isSynced: Boolean,
-    val source: String = "YouTube Music"
-)
-
 private object SonicPulseInnerTubeLogger : InnerTubeLogger {
     private const val TAG = "InnerTubeX"
     override fun log(event: InnerTubeLogEvent) {
@@ -246,6 +239,8 @@ object SonicPulseEngine {
     private val lyricsCacheLock = Any()
 
     fun init(context: Context) {
+        LyricsSettings.init(context)
+        LyricsRepository.init(context)
         if (initialized) return
         synchronized(this) {
             if (initialized) return
@@ -1010,8 +1005,15 @@ object SonicPulseEngine {
         )
     }
 
-    fun peekCachedLyrics(videoId: String): LyricsResult? =
-        if (videoId.isBlank()) null else synchronized(lyricsCacheLock) { lyricsCache[videoId] }
+    /** Subtitles of the video, used as line-synced lyrics. */
+    suspend fun getCaptionLyrics(videoId: String): LyricsResult? = withContext(Dispatchers.IO) {
+        val lines = innerTube.transcriptCues(YouTubeClient.WEB, videoId).mapNotNull { cue ->
+            val text = cue.text.replace('\n', ' ').trim().trim('♪').trim()
+            if (text.isEmpty() || (text.startsWith("[") && text.endsWith("]"))) null
+            else LyricLine(text, cue.startMs, cue.startMs + cue.durationMs)
+        }
+        if (lines.isEmpty()) null else LyricsResult(lines, true, "YouTube captions")
+    }
 
     suspend fun getLyrics(videoId: String): LyricsResult? = withContext(Dispatchers.IO) {
         if (videoId.isBlank()) return@withContext null
