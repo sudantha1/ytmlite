@@ -33,6 +33,9 @@ import com.sonicpulse.music.data.SongItem
 
 /** What a touch on the home feed asks the screen to do. */
 interface HomeActions {
+    /** The die landed on [item]: a song or a card. */
+    fun surprise(item: Any)
+
     fun play(songs: List<SongItem>, index: Int)
     fun open(card: BrowseCardItem)
     fun seeAll(section: HomeSection)
@@ -257,7 +260,7 @@ private class SpeedDialHolder(context: Context, private val actions: HomeActions
                 val line = LinearLayout(context)
                 triple.forEach { item ->
                     val cell = if (item == null) {
-                        dice(row.items.filterIsInstance<SongItem>())
+                        dice(row.items.filterNotNull())
                     } else {
                         tile(item, HomePrefs.idOf(item) in row.pinned)
                     }
@@ -306,23 +309,18 @@ private class SpeedDialHolder(context: Context, private val actions: HomeActions
         }
     }
 
-    private fun dice(songs: List<SongItem>): View {
-        val context = itemView.context
-        return TextView(context).apply {
-            text = "🎲"
-            textSize = 40f
-            gravity = Gravity.CENTER
-            background = rounded(context.color(R.color.surface_elevated), context.dp(12))
-            contentDescription = "Surprise me"
-            setOnClickListener {
-                isEnabled = false
-                animate().rotationBy(360f).setDuration(450).withEndAction {
-                    isEnabled = true
-                    songs.randomOrNull()?.let { actions.play(listOf(it), 0) }
-                }.start()
-            }
+    private fun dice(items: List<Any>): View = DiceView(itemView.context).apply {
+        tag = "dice"
+        contentDescription = "Surprise me"
+        setOnClickListener {
+            val fresh = items.filter { HomePrefs.idOf(it) !in recentRolls }
+            val pick = fresh.ifEmpty { items }.randomOrNull() ?: return@setOnClickListener
+            recentRolls = (recentRolls + HomePrefs.idOf(pick)).takeLast(3)
+            roll { actions.surprise(pick) }
         }
     }
+
+    private var recentRolls = emptyList<String>()
 }
 
 // ---- Titled shelves ----

@@ -163,6 +163,7 @@ class MainActivity : AppCompatActivity() {
         metroSearchAdapter.notifyDataSetChanged()
         metroIdleAdapter.notifyDataSetChanged()
         searchSuggestionAdapter.notifyDataSetChanged()
+        rvHomeFeed.findViewWithTag<View>("dice")?.invalidate()
         renderNavSelection()
     }
 
@@ -438,6 +439,7 @@ class MainActivity : AppCompatActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
         )
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) takeLink(intent)
         setContentView(R.layout.activity_main)
 
         AccountPrefs.init(this)
@@ -490,7 +492,8 @@ class MainActivity : AppCompatActivity() {
             controller.addListener(playerListener)
             pushSoundState()
         syncMiniPlayerWithController()
-            playPendingRecognition()
+            openPendingLink()
+                playPendingRecognition()
         }, ContextCompat.getMainExecutor(this))
 
         refreshFavoriteUrls()
@@ -653,6 +656,7 @@ class MainActivity : AppCompatActivity() {
 
         val homeActions = object : HomeActions {
             override fun play(songs: List<SongItem>, index: Int) = playQueue(songs, index)
+            override fun surprise(item: Any) = playSurprise(item)
             override fun open(card: BrowseCardItem) = openCollectionSheet(card)
             override fun seeAll(section: HomeSection) = openHomeSection(section)
             override fun menu(song: SongItem, anchor: View) = showHomeSongMenu(song, anchor)
@@ -1932,6 +1936,22 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(status)
 
+        val findInList = EditText(this).apply {
+            hint = "Search in ${if (card.isAlbum) "album" else "playlist"}"
+            setTextColor(getColor(R.color.text_primary))
+            setHintTextColor(getColor(R.color.text_muted))
+            textSize = 14f
+            maxLines = 1
+            inputType = android.text.InputType.TYPE_CLASS_TEXT
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_glass_search)
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            visibility = View.GONE
+        }
+        root.addView(findInList, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(10) })
+
         val rv = RecyclerView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1996,6 +2016,39 @@ class MainActivity : AppCompatActivity() {
      * meta line up top, then Play / Shuffle, then the track list. Both the queue buttons and every
      * row work, so any playlist or album can be played start-to-finish or from a single track.
      */
+    /** Filters a playlist as the user types; the pages past the first are fetched on first use. */
+    private fun watchPlaylistSearch(
+        field: EditText,
+        card: BrowseCardItem,
+        firstPage: List<SongItem>,
+        show: (List<SongItem>) -> Unit
+    ) {
+        var songs = firstPage
+        var loadedAll = card.browseId.startsWith("LOCAL_PL_")
+        fun apply() {
+            val query = field.text.toString().trim()
+            show(songs.filter { it.title.contains(query, true) || it.artist.contains(query, true) })
+        }
+        field.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                apply()
+                if (loadedAll || s.isNullOrBlank()) return
+                loadedAll = true
+                lifecycleScope.launch {
+                    val all = runCatching {
+                        SonicPulseEngine.getAllCollectionSongs(card.browseId, card.thumbnailUrl)
+                    }.getOrNull()
+                    if (all != null && all.size > songs.size) {
+                        songs = all
+                        apply()
+                    }
+                }
+            }
+            override fun afterTextChanged(s: Editable?) = Unit
+        })
+    }
+
     private fun openCollectionSheet(card: BrowseCardItem) {
         if (card.isArtist && card.browseId.startsWith("UC")) {
             startActivity(ArtistActivity.intent(this, card.browseId, card.title))
@@ -2228,6 +2281,10 @@ class MainActivity : AppCompatActivity() {
                     metaView.visibility = View.VISIBLE
                     enableControls(songs)
                     downloadAll.visibility = View.VISIBLE
+                    findInList.visibility = View.VISIBLE
+                    watchPlaylistSearch(findInList, card, songs) { found ->
+                        sheetAdapter.submitSongs(found, favoriteUrls)
+                    }
                     val watcher = CollectionDownload.attach(this@MainActivity, lifecycleScope, downloadAll, songs) {
                         if (card.browseId.startsWith("LOCAL_PL_")) songs
                         else SonicPulseEngine.getAllCollectionSongs(card.browseId, card.thumbnailUrl)
@@ -2701,6 +2758,93 @@ class MainActivity : AppCompatActivity() {
             android.widget.FrameLayout.LayoutParams(dp(56), dp(56), android.view.Gravity.BOTTOM or android.view.Gravity.END)
                 .apply { setMargins(0, 0, dp(20), dp(150)) }
         )
+    }
+
+    private fun playSurprise(item: Any) {
+        when (item) {
+            is SongItem -> playQueue(listOf(item), 0)
+            is BrowseCardItem -> lifecycleScope.launch {
+                val song = runCatching { SonicPulseEngine.getCollectionSongs(item.browseId, item.thumbnailUrl) }
+                    .getOrNull()?.randomOrNull()
+                if (song != null && !item.isArtist) playQueue(listOf(song), 0) else openCollectionSheet(item)
+            }
+        }
+    }
+
+    // ---- YOUTUBE / YOUTUBE MUSIC LINKS ----
+
+    private var pendingLink: android.net.Uri? = null
+
+    private fun takeLink(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_VIEW) return
+        // A relaunch from Recents repeats the old intent; it must not play the link again.
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) pendingLink = intent.data
+        intent.data = null
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        takeLink(intent)
+        openPendingLink()
+    }
+
+    private fun openPendingLink() {
+        if (mediaController == null) return
+        val uri = pendingLink ?: return
+        pendingLink = null
+
+        val path = uri.pathSegments.orEmpty()
+        val first = path.firstOrNull().orEmpty()
+        val list = uri.getQueryParameter("list")?.takeIf { it.isNotBlank() }
+        val videoId = uri.getQueryParameter("v")
+            ?: if (uri.host?.endsWith("youtu.be") == true) first
+            else if (first == "shorts" || first == "live") path.getOrNull(1) else null
+
+        fun card(id: String) = BrowseCardItem(
+            browseId = id,
+            title = if (id.startsWith("MPRE")) "Album" else "Playlist",
+            subtitle = "",
+            thumbnailUrl = null,
+            isAlbum = id.startsWith("MPRE")
+        )
+
+        when {
+            !videoId.isNullOrBlank() -> playLink(videoId, list)
+            first == "playlist" && list != null -> openCollectionSheet(card(list))
+            (first == "channel" || first == "browse") && path.size > 1 -> {
+                val id = path[1]
+                if (id.startsWith("UC")) startActivity(ArtistActivity.intent(this, id, ""))
+                else openCollectionSheet(card(id))
+            }
+            first == "search" -> uri.getQueryParameter("q")?.let { query ->
+                switchTab(MainTab.SEARCH)
+                typeInSearch(query)
+                executeSearch(query, recordHistory = true)
+            }
+            else -> Toast.makeText(this, "This link isn't supported", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun playLink(videoId: String, list: String?) {
+        progressBar.visibility = View.VISIBLE
+        lifecycleScope.launch {
+            val playlist = if (list != null && !list.startsWith("RD")) {
+                runCatching { SonicPulseEngine.getCollectionSongs(list) }.getOrDefault(emptyList())
+            } else emptyList()
+            val inList = playlist.indexOfFirst { it.videoId == videoId }
+            val songs = if (inList >= 0) playlist else {
+                runCatching { SonicPulseEngine.getRadioQueue(videoId = videoId, playlistId = list).songs }
+                    .getOrDefault(emptyList())
+            }
+            progressBar.visibility = View.GONE
+            val index = songs.indexOfFirst { it.videoId == videoId }
+            if (index >= 0) {
+                playQueue(songs, index)
+            } else {
+                playQueue(listOf(SongItem.fromVideoId(videoId, "YouTube", "", null, 0L)), 0)
+            }
+            openNowPlaying()
+        }
     }
 
     private fun startRecognition() {

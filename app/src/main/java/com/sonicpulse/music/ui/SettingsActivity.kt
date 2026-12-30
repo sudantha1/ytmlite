@@ -124,8 +124,26 @@ class SettingsActivity : AppCompatActivity() {
         setupCacheControls()
         setupResumeRow()
         findViewById<TextView>(R.id.btnHomeSections).setOnClickListener { showHomeSections() }
+        findViewById<TextView>(R.id.btnOpenLinks).setOnClickListener { openLinkSettings() }
         findViewById<TextView>(R.id.btnLyricsSettings).setOnClickListener {
             startActivity(android.content.Intent(this, LyricsSettingsActivity::class.java))
+        }
+    }
+
+    /** Android only lets the user hand web links to an app, from this system screen. */
+    private fun openLinkSettings() {
+        val uri = android.net.Uri.fromParts("package", packageName, null)
+        android.widget.Toast.makeText(
+            this, "Turn on \"Open supported links\" and tick every link", android.widget.Toast.LENGTH_LONG
+        ).show()
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            val opened = runCatching {
+                startActivity(android.content.Intent(android.provider.Settings.ACTION_APP_OPEN_BY_DEFAULT_SETTINGS, uri))
+            }.isSuccess
+            if (opened) return
+        }
+        runCatching {
+            startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, uri))
         }
     }
 

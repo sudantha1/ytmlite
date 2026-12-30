@@ -240,7 +240,44 @@ class ArtistActivity : AppCompatActivity() {
                 SonicPulseEngine.getAllCollectionSongs(browseId)
             }
         }
-        songs.forEachIndexed { index, _ -> content.addView(songRow(songs, index)) }
+        val rows = column()
+        var all = songs
+        var loadedAll = false
+        val field = android.widget.EditText(this).apply {
+            hint = "Search in playlist"
+            setTextColor(Color.WHITE)
+            setHintTextColor(0x80FFFFFF.toInt())
+            textSize = 14f
+            maxLines = 1
+            inputType = android.text.InputType.TYPE_CLASS_TEXT
+            this.background = rounded(tint(0.1f), 22)
+            setPadding(dp(18), dp(11), dp(18), dp(11))
+        }
+        fun show() {
+            val query = field.text.toString().trim()
+            val found = all.filter { it.title.contains(query, true) || it.artist.contains(query, true) }
+            rows.removeAllViews()
+            found.indices.forEach { rows.addView(songRow(found, it)) }
+        }
+        field.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                show()
+                if (loadedAll || s.isNullOrBlank()) return
+                loadedAll = true
+                lifecycleScope.launch {
+                    val more = runCatching { SonicPulseEngine.getAllCollectionSongs(browseId) }.getOrNull()
+                    if (more != null && more.size > all.size) {
+                        all = more
+                        show()
+                    }
+                }
+            }
+            override fun afterTextChanged(s: android.text.Editable?) = Unit
+        })
+        content.addView(field, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(16), 0, dp(16), dp(8)) })
+        content.addView(rows, -1, -2)
+        show()
     }
 
     private fun showSections(sections: List<HomeSection>) {
