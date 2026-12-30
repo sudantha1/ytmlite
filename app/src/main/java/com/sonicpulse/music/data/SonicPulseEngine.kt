@@ -168,14 +168,17 @@ enum class SearchFilterType(val label: String, val params: String?) {
     SONGS("Songs", "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D"),
     VIDEOS("Videos", "EgWKAQIQAWoKEAkQChAFEAMQBA%3D%3D"),
     ALBUMS("Albums", "EgWKAQIYAWoKEAkQChAFEAMQBA%3D%3D"),
-    PLAYLISTS("Playlists", "EgWKAQIoAWoKEAkQChAFEAMQBA%3D%3D"),
-    ARTISTS("Artists", "EgWKAQIgAWoKEAkQChAFEAMQBA%3D%3D")
+    PLAYLISTS("Featured playlists", "EgeKAQQoADgBagwQDhAKEAMQBRAJEAQ%3D"),
+    ARTISTS("Artists", "EgWKAQIgAWoKEAkQChAFEAMQBA%3D%3D"),
+    COMMUNITY_PLAYLISTS("Community playlists", "EgeKAQQoAEABagoQAxAEEAoQCRAF")
 }
 
 sealed class SearchResultItem {
     data class Song(val song: SongItem) : SearchResultItem()
     data class Collection(val card: BrowseCardItem) : SearchResultItem()
 }
+
+data class TopResult(val item: SearchResultItem, val subtitle: String)
 
 data class SearchSuggestionsResult(
     val queries: List<String>,
@@ -644,6 +647,91 @@ object SonicPulseEngine {
         val root = NetworkClient.sharedJson.parseToJsonElement(text).jsonObject
         parseSearchResults(root, filter)
     }
+
+    /** The large "Top result" card of an unfiltered search, or null when YouTube sends none. */
+    suspend fun getTopResult(query: String): TopResult? = withContext(Dispatchers.IO) {
+        ensureVisitorDataIfNeeded()
+        val response = innerTube.search(
+            YouTubeClient.WEB_REMIX,
+            query = query,
+            params = null,
+            setLogin = AccountPrefs.isLoggedIn()
+        )
+        if (!response.status.isSuccess()) return@withContext null
+        val root = response.bodyAsJsonObjectLimited(FEED_LIMIT_BYTES)
+        val card = findFirstObject(root, "musicCardShelfRenderer") ?: return@withContext null
+        val titleRun = ((card["title"] as? JsonObject)?.get("runs") as? JsonArray)
+            ?.firstOrNull() as? JsonObject ?: return@withContext null
+        val title = titleRun["text"].primitiveText()?.takeIf { it.isNotBlank() } ?: return@withContext null
+        val subtitle = card["subtitle"].runText().orEmpty()
+        val thumb = extractThumbnailUrl(card)
+        val nav = (titleRun["navigationEndpoint"] as? JsonObject) ?: (card["onTap"] as? JsonObject)
+            ?: return@withContext null
+        val videoId = (nav["watchEndpoint"] as? JsonObject)?.get("videoId").primitiveText()
+        val browse = nav["browseEndpoint"] as? JsonObject
+        val browseId = browse?.get("browseId").primitiveText()
+        val item = when {
+            !videoId.isNullOrBlank() -> {
+                val parts = subtitle.split("•").map { it.trim() }
+                SearchResultItem.Song(
+                    SongItem.fromVideoId(
+                        videoId = videoId,
+                        title = title,
+                        artist = parts.getOrNull(1)?.takeIf { it.isNotBlank() } ?: "YouTube Music",
+                        thumbnailUrl = thumb ?: fallbackYoutubeThumb(videoId),
+                        durationSec = parts.firstNotNullOfOrNull(::parseDurationSeconds) ?: 0L
+                    )
+                )
+            }
+            !browseId.isNullOrBlank() -> SearchResultItem.Collection(
+                BrowseCardItem(
+                    browseId = browseId,
+                    title = title,
+                    subtitle = subtitle,
+                    thumbnailUrl = thumb,
+                    isAlbum = browseId.startsWith("MPRE"),
+                    isArtist = browseId.startsWith("UC")
+                )
+            )
+            else -> return@withContext null
+        }
+        TopResult(item, subtitle)
+    }
+
+    /** Every track of an album or playlist, following continuation pages (used for downloads). */
+    suspend fun getAllCollectionSongs(browseId: String, fallbackThumbnailUrl: String? = null): List<SongItem> =
+        withContext(Dispatchers.IO) {
+            val first = getCollectionSongs(browseId, fallbackThumbnailUrl)
+            if (browseId.startsWith("RD")) return@withContext first
+            val all = LinkedHashMap<String, SongItem>()
+            first.forEach { all[it.videoId] = it }
+            runCatching {
+                val id = if (browseId.startsWith("PL") || browseId == "LM" || browseId.startsWith("OLAK")) {
+                    "VL$browseId"
+                } else browseId
+                val response = innerTube.browse(
+                    YouTubeClient.WEB_REMIX, browseId = id, setLogin = AccountPrefs.isLoggedIn()
+                )
+                val root = response.bodyAsJsonObjectLimited(FEED_LIMIT_BYTES)
+                val shelf = findFirstObject(root, "musicPlaylistShelfRenderer") ?: return@runCatching
+                var token = findFirstPrimitive(shelf, "token") ?: findFirstPrimitive(shelf, "continuation")
+                var pages = 0
+                while (token != null && pages++ < 40) {
+                    val next = innerTube.browse(
+                        YouTubeClient.WEB_REMIX, continuation = token, setLogin = AccountPrefs.isLoggedIn()
+                    ).bodyAsJsonObjectLimited(FEED_LIMIT_BYTES)
+                    // Only the continued rows: the rest of the response may carry related shelves.
+                    val rows: JsonElement = findFirstObject(next, "musicPlaylistShelfContinuation")
+                        ?: findFirstObject(next, "appendContinuationItemsAction")
+                        ?: break
+                    val before = all.size
+                    extractAllSongs(rows as JsonObject).forEach { all.putIfAbsent(it.videoId, it) }
+                    if (all.size == before) break
+                    token = findFirstPrimitive(rows, "token") ?: findFirstPrimitive(rows, "continuation")
+                }
+            }
+            all.values.toList()
+        }
 
     suspend fun getSearchSuggestions(query: String): SearchSuggestionsResult = withContext(Dispatchers.IO) {
         if (query.isBlank()) return@withContext SearchSuggestionsResult(emptyList(), emptyList())
@@ -1818,7 +1906,9 @@ object SonicPulseEngine {
             if (filter == SearchFilterType.ARTISTS) {
                 parseListCard(renderer, includeArtists = true)?.takeIf { it.isArtist }
                     ?.let { results.add(SearchResultItem.Collection(it)) }
-            } else if (filter == SearchFilterType.ALBUMS || filter == SearchFilterType.PLAYLISTS) {
+            } else if (filter == SearchFilterType.ALBUMS || filter == SearchFilterType.PLAYLISTS ||
+                filter == SearchFilterType.COMMUNITY_PLAYLISTS
+            ) {
                 parseListCard(renderer, includeArtists = false)?.let { results.add(SearchResultItem.Collection(it)) }
             } else {
                 val song = parseListSong(renderer)

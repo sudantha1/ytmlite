@@ -198,6 +198,51 @@ object SongDownloadManager {
         }
     }
 
+    /** Queues a whole album or playlist in its own order. Already stored songs are left alone. */
+    fun enqueueAll(songs: List<SongItem>) {
+        val ctx = appContext ?: return
+        scope.launch {
+            val start = System.currentTimeMillis()
+            var queued = false
+            stateMutex.withLock {
+                val db = LibraryDatabase.get(ctx)
+                songs.forEachIndexed { index, song ->
+                    val videoId = SongItem.extractVideoId(song.videoId.ifBlank { song.url })
+                    if (videoId.isBlank()) return@forEachIndexed
+                    val existing = taskMap[videoId]
+                    if (existing != null) {
+                        if (existing.status.isActive) {
+                            queued = true
+                            return@forEachIndexed
+                        }
+                        if (existing.status == DownloadStatus.COMPLETED &&
+                            DeviceMusicStorage.isStoredAudioAvailable(ctx, existing.record)
+                        ) return@forEachIndexed
+                    }
+                    val record = existing?.record?.copy(status = DownloadStatus.QUEUED, errorMessage = null)
+                        ?: DownloadRecord(
+                            videoId = videoId,
+                            url = SongItem.normalizeUrl(song.url.ifBlank { videoId }),
+                            title = song.title.ifBlank { "Unknown Track" },
+                            artist = song.artist.ifBlank { "Unknown Artist" },
+                            thumbnailUrl = song.thumbnailUrl,
+                            durationSec = song.durationSec,
+                            status = DownloadStatus.QUEUED,
+                            createdAt = start + index,
+                        )
+                    db.upsertDownload(record)
+                    taskMap[videoId] = DownloadTaskUi(record)
+                    queued = true
+                }
+                emitSnapshotLocked()
+            }
+            if (queued) {
+                cancelPausedNotification(ctx)
+                DownloadService.start(ctx)
+            }
+        }
+    }
+
     fun pause(videoId: String) {
         val ctx = appContext ?: return
         val id = SongItem.extractVideoId(videoId)

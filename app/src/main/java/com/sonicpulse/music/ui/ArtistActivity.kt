@@ -216,6 +216,8 @@ class ArtistActivity : AppCompatActivity() {
         }
     }
 
+    private var downloadWatcher: kotlinx.coroutines.Job? = null
+
     private fun showCollection(songs: List<SongItem>) {
         hero(songs.firstOrNull()?.thumbnailUrl, pageTitle, listOf("${songs.size} songs"))
         val buttons = LinearLayout(this).apply { gravity = Gravity.CENTER }
@@ -225,7 +227,19 @@ class ArtistActivity : AppCompatActivity() {
         buttons.addView(round(R.drawable.ic_play, color(R.color.accent_pulse), color(R.color.accent_on_pill), "Play") {
             play(songs, 0)
         }, LinearLayout.LayoutParams(dp(110), dp(50)).apply { marginStart = dp(8) })
-        content.addView(buttons, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(16), 0, dp(16)) })
+        content.addView(buttons, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(16), 0, dp(10)) })
+        if (songs.isNotEmpty()) {
+            val download = pill("Download", tint(0.16f), Color.WHITE)
+            download.compoundDrawablePadding = dp(8)
+            content.addView(download, LinearLayout.LayoutParams(-2, dp(48)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                bottomMargin = dp(12)
+            })
+            downloadWatcher?.cancel()
+            downloadWatcher = CollectionDownload.attach(this, lifecycleScope, download, songs) {
+                SonicPulseEngine.getAllCollectionSongs(browseId)
+            }
+        }
         songs.forEachIndexed { index, _ -> content.addView(songRow(songs, index)) }
     }
 

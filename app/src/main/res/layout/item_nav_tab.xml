@@ -11,14 +11,14 @@
 
     <FrameLayout
         android:id="@+id/flNavIcon"
-        android:layout_width="40dp"
-        android:layout_height="28dp"
+        android:layout_width="64dp"
+        android:layout_height="32dp"
         android:background="@android:color/transparent">
 
         <ImageView
             android:id="@+id/ivNavIcon"
-            android:layout_width="20dp"
-            android:layout_height="20dp"
+            android:layout_width="23dp"
+            android:layout_height="23dp"
             android:layout_gravity="center"
             android:contentDescription="@null"
             android:src="@drawable/ic_home"
@@ -29,8 +29,8 @@
         android:id="@+id/tvNavLabel"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginTop="2dp"
+        android:layout_marginTop="4dp"
         android:text="Home"
         android:textColor="@color/text_muted"
-        android:textSize="11sp" />
+        android:textSize="12sp" />
 </LinearLayout>

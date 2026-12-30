@@ -137,36 +137,31 @@
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:orientation="vertical"
+            android:background="#240307"
             android:visibility="gone">
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="18dp"
-                android:layout_marginTop="4dp"
-                android:layout_marginBottom="12dp"
-                android:letterSpacing="-0.02"
-                android:text="Search"
-                android:textColor="@color/text_primary"
-                android:textSize="27sp"
-                android:textStyle="bold" />
 
             <!-- Rounded Glass Pill Search Bar -->
             <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="52dp"
+                android:layout_height="56dp"
+                android:layout_marginTop="12dp"
                 android:layout_marginHorizontal="16dp"
                 android:layout_marginBottom="10dp"
-                android:background="@drawable/bg_glass_search"
+                android:background="@drawable/bg_metro_search"
                 android:gravity="center_vertical"
                 android:orientation="horizontal"
                 android:paddingHorizontal="16dp">
 
-                <ImageView
-                    android:layout_width="20dp"
-                    android:layout_height="20dp"
+                <ImageButton
+                    android:id="@+id/btnSearchLead"
+                    android:layout_width="34dp"
+                    android:layout_height="34dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Search"
+                    android:padding="6dp"
+                    android:scaleType="centerInside"
                     android:src="@drawable/ic_search"
-                    app:tint="@color/text_secondary" />
+                    app:tint="#FFDADA" />
 
                 <EditText
                     android:id="@+id/etSearch"
@@ -175,12 +170,12 @@
                     android:layout_marginHorizontal="12dp"
                     android:layout_weight="1"
                     android:background="@null"
-                    android:hint="Search YouTube Music..."
+                    android:hint="Search songs, artists, albums"
                     android:imeOptions="actionSearch"
                     android:inputType="text"
                     android:maxLines="1"
                     android:textColor="@color/text_primary"
-                    android:textColorHint="@color/text_muted"
+                    android:textColorHint="#D9979B"
                     android:textSize="15sp" />
 
                 <ImageButton
@@ -192,7 +187,18 @@
                     android:padding="6dp"
                     android:src="@drawable/ic_close"
                     android:visibility="gone"
-                    app:tint="@color/text_secondary" />
+                    app:tint="#D9979B" />
+
+                <ImageButton
+                    android:id="@+id/btnSearchMic"
+                    android:layout_width="34dp"
+                    android:layout_height="34dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Recognise a song"
+                    android:padding="6dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_mic"
+                    app:tint="#D9979B" />
             </LinearLayout>
 
             <!-- Search Filter Chips -->
@@ -250,7 +256,7 @@
                     android:layout_height="0dp"
                     android:layout_weight="1"
                     android:clipToPadding="false"
-                    android:paddingBottom="140dp" />
+                    android:paddingBottom="180dp" />
             </LinearLayout>
 
             <TextView
@@ -269,7 +275,7 @@
                 android:layout_height="0dp"
                 android:layout_weight="1"
                 android:clipToPadding="false"
-                android:paddingBottom="140dp"
+                android:paddingBottom="180dp"
                 android:visibility="gone" />
         </LinearLayout>
 
@@ -535,13 +541,13 @@
             <LinearLayout
                 android:id="@+id/miniDock"
                 android:layout_width="match_parent"
-                android:layout_height="60dp"
+                android:layout_height="64dp"
                 android:layout_gravity="bottom"
-                android:layout_marginStart="20dp"
-                android:layout_marginEnd="20dp"
+                android:layout_marginStart="12dp"
+                android:layout_marginEnd="12dp"
                 android:layout_marginBottom="6dp"
                 android:alpha="0"
-                android:background="@drawable/bg_glass_nav"
+                android:background="@drawable/bg_metro_mini"
                 android:clickable="true"
                 android:elevation="10dp"
                 android:focusable="true"
@@ -556,7 +562,7 @@
                     android:layout_width="38dp"
                     android:layout_height="38dp"
                     android:layout_marginEnd="6dp"
-                    android:background="@drawable/bg_glass_tab_active"
+                    android:background="@drawable/bg_mini_skip"
                     android:clickable="true"
                     android:focusable="true">
 
@@ -567,7 +573,7 @@
                         android:layout_gravity="center"
                         android:contentDescription="@null"
                         android:src="@drawable/ic_home"
-                        app:tint="@color/text_primary" />
+                        app:tint="#FFDADA" />
                 </FrameLayout>
 
                 <ImageView
@@ -593,7 +599,7 @@
                         android:marqueeRepeatLimit="marquee_forever"
                         android:scrollHorizontally="true"
                         android:singleLine="true"
-                        android:textColor="@color/text_primary"
+                        android:textColor="#4A0000"
                         android:textSize="13sp"
                         android:textStyle="bold" />
 
@@ -605,7 +611,7 @@
                         android:marqueeRepeatLimit="marquee_forever"
                         android:scrollHorizontally="true"
                         android:singleLine="true"
-                        android:textColor="@color/text_secondary"
+                        android:textColor="#7A1F1F"
                         android:textSize="11.5sp" />
                 </LinearLayout>
 
@@ -613,12 +619,12 @@
                     android:id="@+id/btnDockPlayPause"
                     android:layout_width="40dp"
                     android:layout_height="40dp"
-                    android:background="@drawable/bg_play_rect"
+                    android:background="@drawable/bg_mini_play"
                     android:contentDescription="Play or pause"
                     android:padding="9dp"
                     android:scaleType="centerInside"
                     android:src="@drawable/ic_pause"
-                    app:tint="@color/accent_on_pill" />
+                    app:tint="#660000" />
 
                 <ImageButton
                     android:id="@+id/btnDockNext"
@@ -630,19 +636,19 @@
                     android:padding="7dp"
                     android:scaleType="centerInside"
                     android:src="@drawable/ic_next"
-                    app:tint="@color/text_primary" />
+                    app:tint="#4A0000" />
 
                 <ImageButton
                     android:id="@+id/btnDockSearch"
                     android:layout_width="38dp"
                     android:layout_height="38dp"
                     android:layout_marginStart="6dp"
-                    android:background="@drawable/bg_glass_circle"
+                    android:background="@drawable/bg_mini_skip"
                     android:contentDescription="Search"
                     android:padding="9dp"
                     android:scaleType="centerInside"
                     android:src="@drawable/ic_search"
-                    app:tint="@color/text_primary" />
+                    app:tint="#FFDADA" />
             </LinearLayout>
 
             
@@ -651,10 +657,10 @@
                 android:layout_width="match_parent"
                 android:layout_height="64dp"
                 android:layout_gravity="bottom"
-                android:layout_marginStart="20dp"
-                android:layout_marginEnd="20dp"
+                android:layout_marginStart="12dp"
+                android:layout_marginEnd="12dp"
                 android:layout_marginBottom="74dp"
-                android:background="@drawable/bg_glass_mini"
+                android:background="@drawable/bg_metro_mini"
                 android:clickable="true"
                 android:elevation="12dp"
                 android:focusable="true"
@@ -687,7 +693,7 @@
                         android:marqueeRepeatLimit="marquee_forever"
                         android:scrollHorizontally="true"
                         android:singleLine="true"
-                        android:textColor="@color/text_primary"
+                        android:textColor="#4A0000"
                         android:textSize="14sp"
                         android:textStyle="bold" />
 
@@ -699,55 +705,55 @@
                         android:marqueeRepeatLimit="marquee_forever"
                         android:scrollHorizontally="true"
                         android:singleLine="true"
-                        android:textColor="@color/text_secondary"
+                        android:textColor="#7A1F1F"
                         android:textSize="12sp" />
                 </LinearLayout>
 
                 <ImageButton
                     android:id="@+id/btnMiniPrev"
-                    android:layout_width="36dp"
-                    android:layout_height="36dp"
-                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:background="@drawable/bg_mini_skip"
                     android:contentDescription="Previous"
                     android:padding="7dp"
                     android:scaleType="centerInside"
                     android:src="@drawable/ic_prev"
-                    app:tint="@color/text_primary" />
+                    app:tint="#FFDADA" />
 
                 <ImageButton
                     android:id="@+id/btnMiniPlayPause"
                     android:layout_width="44dp"
                     android:layout_height="44dp"
                     android:layout_marginHorizontal="4dp"
-                    android:background="@drawable/bg_play_rect"
+                    android:background="@drawable/bg_mini_play"
                     android:contentDescription="Play or pause"
                     android:padding="10dp"
                     android:scaleType="centerInside"
                     android:src="@drawable/ic_pause"
-                    app:tint="@color/accent_on_pill" />
+                    app:tint="#660000" />
 
                 <ImageButton
                     android:id="@+id/btnMiniNext"
-                    android:layout_width="36dp"
-                    android:layout_height="36dp"
-                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:background="@drawable/bg_mini_skip"
                     android:contentDescription="Next"
                     android:padding="7dp"
                     android:scaleType="centerInside"
                     android:src="@drawable/ic_next"
-                    app:tint="@color/text_primary" />
+                    app:tint="#FFDADA" />
             </LinearLayout>
 
             
             <LinearLayout
                 android:id="@+id/navBar"
                 android:layout_width="match_parent"
-                android:layout_height="60dp"
+                android:layout_height="68dp"
                 android:layout_gravity="bottom"
-                android:layout_marginStart="20dp"
-                android:layout_marginEnd="20dp"
-                android:layout_marginBottom="6dp"
-                android:background="@drawable/bg_glass_nav"
+                android:layout_marginStart="0dp"
+                android:layout_marginEnd="0dp"
+                android:layout_marginBottom="0dp"
+                android:background="#2B0609"
                 android:elevation="10dp"
                 android:orientation="horizontal"
                 android:paddingStart="6dp"
@@ -760,9 +766,9 @@
                     android:layout_weight="1" />
 
                 <include layout="@layout/item_nav_tab"
-                    android:id="@+id/navEffect"
-                    android:layout_width="0dp"
+                    android:id="@+id/navSearch"
                     android:layout_height="match_parent"
+                    android:layout_width="0dp"
                     android:layout_weight="1" />
 
                 <include layout="@layout/item_nav_tab"
@@ -772,9 +778,9 @@
                     android:layout_weight="1" />
 
                 <include layout="@layout/item_nav_tab"
-                    android:id="@+id/navSearch"
-                    android:layout_height="match_parent"
+                    android:id="@+id/navEffect"
                     android:layout_width="0dp"
+                    android:layout_height="match_parent"
                     android:layout_weight="1" />
             </LinearLayout>
         </FrameLayout>

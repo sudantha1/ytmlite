@@ -43,6 +43,7 @@ data class ChipUi(
 )
 
 class ChipAdapter(
+    private val metro: Boolean = false,
     private val onChipClick: (Int) -> Unit
 ) : ListAdapter<ChipUi, ChipAdapter.ChipVH>(DIFF) {
 
@@ -59,12 +60,16 @@ class ChipAdapter(
         val item = getItem(position)
         val ctx = holder.textView.context
         holder.textView.text = item.label
-        val bg = if (item.selected) {
+        val bg = if (metro) {
+            if (item.selected) 0xFFFF7561.toInt() else MetroSearchAdapter.CHIP
+        } else if (item.selected) {
             ContextCompat.getColor(ctx, R.color.accent_pulse)
         } else {
             ContextCompat.getColor(ctx, R.color.surface_elevated)
         }
-        val fg = if (item.selected) {
+        val fg = if (metro) {
+            if (item.selected) MetroSearchAdapter.ON_CORAL else MetroSearchAdapter.TEXT
+        } else if (item.selected) {
             ContextCompat.getColor(ctx, R.color.accent_on_pill)
         } else {
             ContextCompat.getColor(ctx, R.color.text_primary)
