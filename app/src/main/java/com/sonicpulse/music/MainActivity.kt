@@ -164,6 +164,7 @@ class MainActivity : AppCompatActivity() {
         metroIdleAdapter.notifyDataSetChanged()
         searchSuggestionAdapter.notifyDataSetChanged()
         rvHomeFeed.findViewWithTag<View>("dice")?.invalidate()
+        if (currentTab == MainTab.EFFECTS) ensureSoundTab().refresh()
         renderNavSelection()
     }
 
@@ -174,7 +175,7 @@ class MainActivity : AppCompatActivity() {
 
         val background = mix { it.background }
         searchContainer.setBackgroundColor(background)
-        if (currentTab == MainTab.SEARCH) mainRoot.setBackgroundColor(background)
+        if (currentTab == MainTab.SEARCH || currentTab == MainTab.EFFECTS) mainRoot.setBackgroundColor(background)
         navBar.setBackgroundColor(mix { it.bar })
 
         (etSearch.parent as View).backgroundTintList = list { it.card }
@@ -933,7 +934,7 @@ class MainActivity : AppCompatActivity() {
             if (tab == MainTab.HOME || tab == MainTab.SEARCH) View.VISIBLE else View.GONE
         renderNavSelection()
         // The status bar strip follows the maroon search surface.
-        if (tab == MainTab.SEARCH) mainRoot.setBackgroundColor(AppTint.scheme.background)
+        if (tab == MainTab.SEARCH || tab == MainTab.EFFECTS) mainRoot.setBackgroundColor(AppTint.scheme.background)
         else mainRoot.setBackgroundColor(getColor(R.color.bg_dark))
         updateDockTabIcon()
         setDockCollapsed(false)
@@ -2700,7 +2701,14 @@ class MainActivity : AppCompatActivity() {
      * for it. Re-opening only re-reads [SoundState], so the widgets never drift from the audio chain.
      */
     private fun ensureSoundTab(): SoundTabView {
-        soundTab?.let { return it }
+        // Its colours are fixed when built, so a new cover means building it again.
+        var scrolled = 0
+        soundTab?.let {
+            if (it.scheme == AppTint.scheme) return it
+            scrolled = it.scrollY
+            effectContainer.removeView(it)
+            soundTab = null
+        }
         val view = SoundTabView(this).apply {
             onSoundChanged = { pushSoundState() }
             onDone = { switchTab(MainTab.HOME) }
@@ -2713,6 +2721,7 @@ class MainActivity : AppCompatActivity() {
             )
         )
         soundTab = view
+        if (scrolled > 0) view.post { view.scrollTo(0, scrolled) }
         return view
     }
 

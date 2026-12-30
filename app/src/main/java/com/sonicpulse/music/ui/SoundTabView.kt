@@ -50,24 +50,35 @@ class SoundTabView(
     /** Optional close callback when hosted inside a modal sheet. */
     var onDone: (() -> Unit)? = null
 
-    private val cardColor = ContextCompat.getColor(context, R.color.studio_card)
-    private val cardElevated = ContextCompat.getColor(context, R.color.studio_card_elevated)
-    private val cardStroke = ContextCompat.getColor(context, R.color.studio_stroke)
+    // The Effect tab follows the search tab and tab bar: the cover's tint and larger type.
+    // The quick sheet over the player (with a Done button) keeps the dark studio look.
+    val scheme: AppTint.Scheme? = if (showDoneButton) null else AppTint.scheme
+    private val textScale = if (showDoneButton) 1f else 1.15f
 
-    private val cyan = ContextCompat.getColor(context, R.color.studio_cyan)
-    private val cyanSoft = ContextCompat.getColor(context, R.color.studio_cyan_soft)
-    private val coral = ContextCompat.getColor(context, R.color.studio_coral)
-    private val coralSoft = ContextCompat.getColor(context, R.color.studio_coral_soft)
-    private val violet = ContextCompat.getColor(context, R.color.studio_violet)
-    private val violetSoft = ContextCompat.getColor(context, R.color.studio_violet_soft)
-    private val mint = ContextCompat.getColor(context, R.color.studio_mint)
-    private val mintSoft = ContextCompat.getColor(context, R.color.studio_mint_soft)
+    private fun studio(id: Int, tinted: (AppTint.Scheme) -> Int) =
+        scheme?.let(tinted) ?: ContextCompat.getColor(context, id)
 
-    private val textPrimary = ContextCompat.getColor(context, R.color.text_primary)
-    private val textSecondary = ContextCompat.getColor(context, R.color.text_secondary)
-    private val textMuted = ContextCompat.getColor(context, R.color.text_muted)
-    private val pillDarkText = ContextCompat.getColor(context, R.color.accent_on_pill)
+    private fun soft(color: Int) = (color and 0x00FFFFFF) or 0x29000000
 
+    private val cardColor = studio(R.color.studio_card) { it.card }
+    private val cardElevated = studio(R.color.studio_card_elevated) {
+        androidx.core.graphics.ColorUtils.blendARGB(it.card, it.pill, 0.45f)
+    }
+    private val cardStroke = studio(R.color.studio_stroke) { Color.TRANSPARENT }
+
+    private val cyan = studio(R.color.studio_cyan) { it.accent }
+    private val cyanSoft = studio(R.color.studio_cyan_soft) { soft(it.accent) }
+    private val coral = studio(R.color.studio_coral) { it.strong }
+    private val coralSoft = studio(R.color.studio_coral_soft) { soft(it.strong) }
+    private val violet = studio(R.color.studio_violet) { it.accent }
+    private val violetSoft = studio(R.color.studio_violet_soft) { soft(it.accent) }
+    private val mint = studio(R.color.studio_mint) { it.accent }
+    private val mintSoft = studio(R.color.studio_mint_soft) { soft(it.accent) }
+
+    private val textPrimary = studio(R.color.text_primary) { it.text }
+    private val textSecondary = studio(R.color.text_secondary) { it.muted }
+    private val textMuted = studio(R.color.text_muted) { it.muted }
+    private val pillDarkText = studio(R.color.accent_on_pill) { it.onAccent }
     private val body = LinearLayout(context)
     private val sections = LinearLayout(context)
     private val presetStripContainer = LinearLayout(context)
@@ -126,6 +137,7 @@ class SoundTabView(
 
     init {
         SoundState.init(context)
+        scheme?.let { setBackgroundColor(it.background) }
         isVerticalScrollBarEnabled = false
         overScrollMode = OVER_SCROLL_NEVER
         clipToPadding = false
@@ -214,14 +226,14 @@ class SoundTabView(
         titleCol.addView(TextView(context).apply {
             text = "Sound Studio"
             setTextColor(textPrimary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f * textScale)
             typeface = Typeface.DEFAULT_BOLD
             letterSpacing = -0.02f
         })
         tvHeaderStatus = TextView(context).apply {
             text = "64-bit Crystal Mastering DSP"
             setTextColor(textMuted)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f * textScale)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
@@ -306,7 +318,7 @@ class SoundTabView(
     ) = TextView(context).apply {
         text = label
         setTextColor(textColor)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f * textScale)
         typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
         gravity = Gravity.CENTER
         setPadding(dp(13), 0, dp(13), 0)
@@ -329,13 +341,13 @@ class SoundTabView(
         leftCol.addView(TextView(context).apply {
             text = "Crystal Mastering Engine"
             setTextColor(textPrimary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f * textScale)
             typeface = Typeface.DEFAULT_BOLD
         })
         tvChainSummary = TextView(context).apply {
             text = "Hardware offload active while bypassed"
             setTextColor(textSecondary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f * textScale)
             setPadding(0, dp(2), 0, 0)
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
@@ -355,6 +367,7 @@ class SoundTabView(
         card.addView(topRow, matchWrap())
 
         levelMeter = StudioLevelMeterView(context).apply {
+            textScale = this@SoundTabView.textScale
             accentColor = cyan
         }
         card.addView(levelMeter, LinearLayout.LayoutParams(
@@ -380,7 +393,7 @@ class SoundTabView(
         header.addView(TextView(context).apply {
             text = "STUDIO PRESETS"
             setTextColor(textMuted)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f * textScale)
             typeface = Typeface.DEFAULT_BOLD
             letterSpacing = 0.08f
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -388,7 +401,7 @@ class SoundTabView(
         tvPresetSubtitle = TextView(context).apply {
             text = ""
             setTextColor(textSecondary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f * textScale)
             gravity = Gravity.END
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -424,7 +437,7 @@ class SoundTabView(
         // "+ Save" custom preset pill
         val saveBtn = TextView(context).apply {
             text = "+ Save"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f * textScale)
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(cyan)
             setPadding(dp(14), dp(9), dp(14), dp(9))
@@ -440,7 +453,7 @@ class SoundTabView(
         all.forEach { preset ->
             val chip = TextView(context).apply {
                 text = if (preset.isCustom) "\u2605 ${preset.label}" else preset.label
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.2f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.2f * textScale)
                 setPadding(dp(15), dp(9), dp(15), dp(9))
                 maxLines = 1
                 isClickable = true
@@ -492,7 +505,7 @@ class SoundTabView(
             hint = "e.g. My IEM Crystal"
             setTextColor(textPrimary)
             setHintTextColor(textMuted)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f * textScale)
             setSingleLine(true)
             filters = arrayOf(InputFilter.LengthFilter(22))
             setBackgroundResource(R.drawable.bg_dialog_input)
@@ -504,7 +517,7 @@ class SoundTabView(
             addView(TextView(context).apply {
                 text = "Saves your current EQ curve and all studio effect settings. Long-press any saved chip to delete it."
                 setTextColor(textSecondary)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f * textScale)
                 setPadding(0, 0, 0, dp(10))
             })
             addView(input, matchWrap())
@@ -545,7 +558,7 @@ class SoundTabView(
         StudioCategory.entries.forEach { cat ->
             val tab = TextView(context).apply {
                 text = cat.label
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f * textScale)
                 setPadding(dp(13), dp(7), dp(13), dp(7))
                 maxLines = 1
                 isClickable = true
@@ -634,7 +647,7 @@ class SoundTabView(
         }
 
         listOf(knobClarity, knobSubBass, knobPunch, knobReverb).forEach { knob ->
-            dialRow.addView(knob, LinearLayout.LayoutParams(0, dp(96), 1f))
+            dialRow.addView(knob, LinearLayout.LayoutParams(0, dp(if (showDoneButton) 96 else 106), 1f))
         }
         card.addView(dialRow, matchWrap())
         return card
@@ -670,6 +683,7 @@ class SoundTabView(
         color: Int,
         onChange: (Float) -> Unit
     ) = StudioKnobView(context).apply {
+        textScale = this@SoundTabView.textScale
         label = title
         accentColor = color
         minValue = 0f
@@ -691,20 +705,20 @@ class SoundTabView(
         titleCol.addView(TextView(context).apply {
             text = "10-Band Mastering EQ"
             setTextColor(textPrimary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f * textScale)
             typeface = Typeface.DEFAULT_BOLD
         })
         titleCol.addView(TextView(context).apply {
             text = "64-bit proportional-Q • Live response & spectrum"
             setTextColor(textMuted)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f * textScale)
         })
         headerRow.addView(titleCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
         val btnFlatten = TextView(context).apply {
             text = "Flatten"
             setTextColor(cyan)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f * textScale)
             typeface = Typeface.DEFAULT_BOLD
             setPadding(dp(11), dp(5), dp(11), dp(5))
             background = roundedRect(dp(14f), cyanSoft)
@@ -719,6 +733,7 @@ class SoundTabView(
         card.addView(headerRow, matchWrap())
 
         eqView = StudioEqualizerView(context).apply {
+            textScale = if (showDoneButton) 1f else 1.1f
             accentColor = cyan
             onBandChanged = { index, valueDb ->
                 SoundState.setBand(index, valueDb)
@@ -734,7 +749,7 @@ class SoundTabView(
         card.addView(TextView(context).apply {
             text = "Drag any band in 0.5 dB steps. Double-tap a band to zero it."
             setTextColor(textMuted)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f * textScale)
             setPadding(dp(2), dp(6), dp(2), 0)
         })
         return card
@@ -936,10 +951,10 @@ class SoundTabView(
         heroCol.addView(TextView(context).apply {
             text = "Best experienced on headphones. Tap the radar or button to engage 360° binaural motion."
             setTextColor(textSecondary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f * textScale)
         })
         btnD8Pill = TextView(context).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f * textScale)
             typeface = Typeface.DEFAULT_BOLD
             setPadding(dp(14), dp(6), dp(14), dp(6))
             isClickable = true
@@ -1037,7 +1052,7 @@ class SoundTabView(
 
     private fun buildSegmentTab(label: String, earToEar: Boolean) = TextView(context).apply {
         text = label
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f * textScale)
         gravity = Gravity.CENTER
         maxLines = 1
         isClickable = true
@@ -1084,7 +1099,7 @@ class SoundTabView(
         quickRates.forEach { (rate, label) ->
             val chip = TextView(context).apply {
                 text = label
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f * textScale)
                 setPadding(dp(11), dp(6), dp(11), dp(6))
                 maxLines = 1
                 isClickable = true
@@ -1195,14 +1210,14 @@ class SoundTabView(
         row.addView(TextView(context).apply {
             text = title
             setTextColor(textPrimary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f * textScale)
             typeface = Typeface.DEFAULT_BOLD
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
         row.addView(TextView(context).apply {
             text = badge
             setTextColor(badgeColor)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f * textScale)
             typeface = Typeface.DEFAULT_BOLD
             letterSpacing = 0.08f
             setPadding(dp(8), dp(3), dp(8), dp(3))
@@ -1213,7 +1228,7 @@ class SoundTabView(
         col.addView(TextView(context).apply {
             text = subtitle
             setTextColor(textMuted)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f * textScale)
             setPadding(0, dp(2), 0, 0)
         })
         return col
@@ -1248,7 +1263,7 @@ class SoundTabView(
         labelCol.addView(TextView(context).apply {
             text = label
             setTextColor(textPrimary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.2f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.2f * textScale)
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             maxLines = 1
         })
@@ -1256,14 +1271,14 @@ class SoundTabView(
             labelCol.addView(TextView(context).apply {
                 text = desc
                 setTextColor(textMuted)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f * textScale)
                 maxLines = 2
             })
         }
 
         lateinit var sliderRef: StudioSliderView
         val valueBadge = TextView(context).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f * textScale)
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.END
             setPadding(dp(9), dp(3), dp(9), dp(3))
@@ -1337,14 +1352,14 @@ class SoundTabView(
         labels.addView(TextView(context).apply {
             text = label
             setTextColor(textPrimary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.2f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.2f * textScale)
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         })
         if (sub != null) {
             labels.addView(TextView(context).apply {
                 text = sub
                 setTextColor(textMuted)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.3f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.3f * textScale)
                 setPadding(0, dp(2), 0, 0)
             })
         }

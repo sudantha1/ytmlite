@@ -43,6 +43,10 @@ class StudioEqualizerView @JvmOverloads constructor(
     defStyleAttr: Int = 0
 ) : View(context, attrs, defStyleAttr) {
 
+    /** Enlarges the canvas text to go with a larger-type host screen. */
+    var textScale = 1f
+
+
     var accentColor: Int = 0xFF22D3EE.toInt()
         set(value) {
             if (field != value) {
@@ -443,7 +447,7 @@ class StudioEqualizerView @JvmOverloads constructor(
 
     private fun dp(v: Float): Float = v * resources.displayMetrics.density
     private fun sp(v: Float): Float =
-        android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, v, resources.displayMetrics)
+        android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, (v * textScale), resources.displayMetrics)
 
     private companion object {
         const val CURVE_POINTS = 72
@@ -460,6 +464,10 @@ class StudioKnobView @JvmOverloads constructor(
     attrs: AttributeSet? = null,
     defStyleAttr: Int = 0
 ) : View(context, attrs, defStyleAttr) {
+
+    /** Enlarges the canvas text to go with a larger-type host screen. */
+    var textScale = 1f
+
 
     var label: String = ""
     var accentColor: Int = 0xFF22D3EE.toInt()
@@ -615,7 +623,7 @@ class StudioKnobView @JvmOverloads constructor(
 
     private fun dp(v: Float): Float = v * resources.displayMetrics.density
     private fun sp(v: Float): Float =
-        android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, v, resources.displayMetrics)
+        android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, (v * textScale), resources.displayMetrics)
 }
 
 /**
@@ -827,6 +835,10 @@ class StudioLevelMeterView @JvmOverloads constructor(
     defStyleAttr: Int = 0
 ) : View(context, attrs, defStyleAttr) {
 
+    /** Enlarges the canvas text to go with a larger-type host screen. */
+    var textScale = 1f
+
+
     var accentColor: Int = 0xFF22D3EE.toInt()
 
     private val barRect = RectF()
@@ -967,7 +979,7 @@ class StudioLevelMeterView @JvmOverloads constructor(
 
     private fun dp(v: Float): Float = v * resources.displayMetrics.density
     private fun sp(v: Float): Float =
-        android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, v, resources.displayMetrics)
+        android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, (v * textScale), resources.displayMetrics)
 }
 
 /**
