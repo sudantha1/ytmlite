@@ -1936,22 +1936,6 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(status)
 
-        val findInList = EditText(this).apply {
-            hint = "Search in ${if (card.isAlbum) "album" else "playlist"}"
-            setTextColor(getColor(R.color.text_primary))
-            setHintTextColor(getColor(R.color.text_muted))
-            textSize = 14f
-            maxLines = 1
-            inputType = android.text.InputType.TYPE_CLASS_TEXT
-            imeOptions = EditorInfo.IME_ACTION_SEARCH
-            background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_glass_search)
-            setPadding(dp(16), dp(10), dp(16), dp(10))
-            visibility = View.GONE
-        }
-        root.addView(findInList, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(10) })
-
         val rv = RecyclerView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -2209,6 +2193,22 @@ class MainActivity : AppCompatActivity() {
             visibility = View.GONE
         }
         root.addView(status)
+
+        val findInList = EditText(this).apply {
+            hint = "Search in ${if (card.isAlbum) "album" else "playlist"}"
+            setTextColor(getColor(R.color.text_primary))
+            setHintTextColor(getColor(R.color.text_muted))
+            textSize = 14f
+            maxLines = 1
+            inputType = android.text.InputType.TYPE_CLASS_TEXT
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_glass_search)
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            visibility = View.GONE
+        }
+        root.addView(findInList, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(10) })
 
         val rv = RecyclerView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
