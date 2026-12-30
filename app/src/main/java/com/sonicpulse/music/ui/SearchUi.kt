@@ -253,11 +253,11 @@ class MetroSearchAdapter(private val actions: SearchActions) : RecyclerView.Adap
     }
 
     companion object {
-        const val CARD = 0xFF3F0D15.toInt()
-        const val CHIP = 0xFF360A10.toInt()
-        const val CORAL = 0xFFFF8C7C.toInt()
-        const val ON_CORAL = 0xFF660000.toInt()
-        const val TEXT = 0xFFFFDADA.toInt()
-        const val MUTED = 0xFFD9979B.toInt()
+        val CARD get() = AppTint.scheme.card
+        val CHIP get() = AppTint.scheme.chip
+        val CORAL get() = AppTint.scheme.accent
+        val ON_CORAL get() = AppTint.scheme.onAccent
+        val TEXT get() = AppTint.scheme.text
+        val MUTED get() = AppTint.scheme.muted
     }
 }

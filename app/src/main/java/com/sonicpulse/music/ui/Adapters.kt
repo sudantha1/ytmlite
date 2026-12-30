@@ -61,7 +61,7 @@ class ChipAdapter(
         val ctx = holder.textView.context
         holder.textView.text = item.label
         val bg = if (metro) {
-            if (item.selected) 0xFFFF7561.toInt() else MetroSearchAdapter.CHIP
+            if (item.selected) AppTint.scheme.strong else MetroSearchAdapter.CHIP
         } else if (item.selected) {
             ContextCompat.getColor(ctx, R.color.accent_pulse)
         } else {
@@ -203,6 +203,11 @@ class SearchSuggestionAdapter(
 
         fun bind(query: String, isHistory: Boolean) {
             tvText.text = query
+            tvText.setTextColor(AppTint.scheme.text)
+            val muted = ColorStateList.valueOf(AppTint.scheme.muted)
+            ivIcon.imageTintList = muted
+            btnRemove.imageTintList = muted
+            btnInsert.imageTintList = muted
             ivIcon.setImageResource(if (isHistory) R.drawable.ic_history else R.drawable.ic_search)
             btnRemove.visibility = if (isHistory) View.VISIBLE else View.GONE
         }

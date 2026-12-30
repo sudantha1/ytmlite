@@ -2,6 +2,7 @@ package com.sonicpulse.music
 
 import kotlinx.coroutines.coroutineScope
 import com.sonicpulse.music.ui.CollectionDownload
+import com.sonicpulse.music.ui.AppTint
 import com.sonicpulse.music.ui.SearchRow
 import com.sonicpulse.music.ui.SearchActions
 import com.sonicpulse.music.ui.MetroSearchAdapter
@@ -134,6 +135,73 @@ class MainActivity : AppCompatActivity() {
         companion object {
             fun fromKey(key: String): SortMode = entries.firstOrNull { it.key == key } ?: DATE_ADDED
         }
+    }
+
+    private var tintedUrl: String? = null
+    private var tintAnimator: android.animation.ValueAnimator? = null
+
+    private fun tintFrom(drawable: android.graphics.drawable.Drawable, url: String?) {
+        if (url == tintedUrl) return
+        val bitmap = (drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap ?: return
+        tintedUrl = url
+        androidx.palette.graphics.Palette.from(bitmap).maximumColorCount(12).generate { palette ->
+            val before = AppTint.scheme
+            if (tintedUrl == url && palette != null && AppTint.update(palette)) animateTint(before)
+        }
+    }
+
+    /** Cross-fades the bars from the old colours, then repaints the search lists once. */
+    private fun animateTint(from: AppTint.Scheme) {
+        val to = AppTint.scheme
+        tintAnimator?.cancel()
+        tintAnimator = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 350
+            addUpdateListener { paintTint(from, to, it.animatedValue as Float) }
+            start()
+        }
+        searchFilterAdapter.notifyDataSetChanged()
+        metroSearchAdapter.notifyDataSetChanged()
+        metroIdleAdapter.notifyDataSetChanged()
+        searchSuggestionAdapter.notifyDataSetChanged()
+        renderNavSelection()
+    }
+
+    private fun paintTint(from: AppTint.Scheme, to: AppTint.Scheme, fraction: Float) {
+        fun mix(pick: (AppTint.Scheme) -> Int) =
+            androidx.core.graphics.ColorUtils.blendARGB(pick(from), pick(to), fraction)
+        fun list(pick: (AppTint.Scheme) -> Int) = ColorStateList.valueOf(mix(pick))
+
+        val background = mix { it.background }
+        searchContainer.setBackgroundColor(background)
+        if (currentTab == MainTab.SEARCH) mainRoot.setBackgroundColor(background)
+        navBar.setBackgroundColor(mix { it.bar })
+
+        (etSearch.parent as View).backgroundTintList = list { it.card }
+        etSearch.setTextColor(mix { it.text })
+        etSearch.setHintTextColor(mix { it.muted })
+        btnSearchLead.imageTintList = list { it.text }
+        btnSearchMic.imageTintList = list { it.muted }
+        btnClearSearch.imageTintList = list { it.muted }
+
+        miniPlayer.backgroundTintList = list { it.strong }
+        miniDock.backgroundTintList = list { it.strong }
+        tvMiniTitle.setTextColor(mix { it.onAccent })
+        tvDockTitle.setTextColor(mix { it.onAccent })
+        tvMiniArtist.setTextColor(mix { it.onAccent })
+        tvDockArtist.setTextColor(mix { it.onAccent })
+        listOf(btnMiniPrev, btnMiniNext, btnDockSearch).forEach {
+            it.backgroundTintList = list { s -> s.onAccent }
+            it.imageTintList = list { s -> s.text }
+        }
+        flDockTab.backgroundTintList = list { it.onAccent }
+        ivDockTab.imageTintList = list { it.text }
+        btnDockNext.imageTintList = list { it.onAccent }
+        listOf(btnMiniPlayPause, btnDockPlayPause).forEach {
+            it.backgroundTintList = list { s -> s.strongLight }
+            it.imageTintList = list { s -> s.onAccent }
+        }
+        btnRecognize.backgroundTintList = list { it.strong }
+        btnRecognize.setColorFilter(mix { it.onAccent })
     }
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
@@ -390,6 +458,7 @@ class MainActivity : AppCompatActivity() {
         setupAdapters()
         setupBottomNavActions()
         installDockCollapse()
+        paintTint(AppTint.scheme, AppTint.scheme, 1f)
         setupListeners()
         setupPredictiveBack()
         refreshFavoriteUrls()
@@ -860,7 +929,7 @@ class MainActivity : AppCompatActivity() {
             if (tab == MainTab.HOME || tab == MainTab.SEARCH) View.VISIBLE else View.GONE
         renderNavSelection()
         // The status bar strip follows the maroon search surface.
-        if (tab == MainTab.SEARCH) mainRoot.setBackgroundColor(0xFF240307.toInt())
+        if (tab == MainTab.SEARCH) mainRoot.setBackgroundColor(AppTint.scheme.background)
         else mainRoot.setBackgroundColor(getColor(R.color.bg_dark))
         updateDockTabIcon()
         setDockCollapsed(false)
@@ -2459,6 +2528,8 @@ class MainActivity : AppCompatActivity() {
             ImageViewCompat.setImageTintList(item.icon, ColorStateList.valueOf(color))
             item.label.setTextColor(if (selected) MetroSearchAdapter.CORAL else color)
             item.label.typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            item.iconBox.backgroundTintList =
+                if (selected) ColorStateList.valueOf(AppTint.scheme.pill) else null
         }
     }
 
@@ -2712,6 +2783,8 @@ class MainActivity : AppCompatActivity() {
             size(128, 128)
             crossfade(false)
             transformations(CircleCropTransformation())
+            allowHardware(false) // Palette reads the pixels.
+            listener(onSuccess = { _, result -> tintFrom(result.drawable, thumbUrl) })
             placeholder(R.drawable.bg_rounded)
             error(R.drawable.bg_rounded)
         }
