@@ -54,7 +54,7 @@ class ArtistActivity : AppCompatActivity() {
             Intent(context, ArtistActivity::class.java).putExtra(ID, browseId).putExtra(TITLE, title)
     }
 
-    private val background = 0xFF121212.toInt()
+    private val pageColor = 0xFF121212.toInt()
     private lateinit var content: LinearLayout
     private lateinit var miniBar: LinearLayout
     private lateinit var miniArt: ImageView
@@ -74,7 +74,7 @@ class ArtistActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        val root = FrameLayout(this).apply { setBackgroundColor(background) }
+        val root = FrameLayout(this).apply { setBackgroundColor(pageColor) }
         content = column().apply { setPadding(0, 0, 0, dp(140)) }
         root.addView(ScrollView(this).apply { addView(content) }, -1, -1)
         val back = backButton(this) { finish() }
@@ -160,7 +160,7 @@ class ArtistActivity : AppCompatActivity() {
             addView(View(context).apply {
                 this.background = GradientDrawable(
                     GradientDrawable.Orientation.TOP_BOTTOM,
-                    intArrayOf(Color.TRANSPARENT, this@ArtistActivity.background)
+                    intArrayOf(Color.TRANSPARENT, pageColor)
                 )
             }, FrameLayout.LayoutParams(-1, height / 3, Gravity.BOTTOM))
         }, -1, height)

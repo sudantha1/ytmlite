@@ -168,7 +168,8 @@ enum class SearchFilterType(val label: String, val params: String?) {
     SONGS("Songs", "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D"),
     VIDEOS("Videos", "EgWKAQIQAWoKEAkQChAFEAMQBA%3D%3D"),
     ALBUMS("Albums", "EgWKAQIYAWoKEAkQChAFEAMQBA%3D%3D"),
-    PLAYLISTS("Playlists", "EgWKAQIoAWoKEAkQChAFEAMQBA%3D%3D")
+    PLAYLISTS("Playlists", "EgWKAQIoAWoKEAkQChAFEAMQBA%3D%3D"),
+    ARTISTS("Artists", "EgWKAQIgAWoKEAkQChAFEAMQBA%3D%3D")
 }
 
 sealed class SearchResultItem {
@@ -1814,7 +1815,10 @@ object SonicPulseEngine {
         val results = mutableListOf<SearchResultItem>()
         val renderers = findAllObjects(root, "musicResponsiveListItemRenderer")
         for (renderer in renderers) {
-            if (filter == SearchFilterType.ALBUMS || filter == SearchFilterType.PLAYLISTS) {
+            if (filter == SearchFilterType.ARTISTS) {
+                parseListCard(renderer, includeArtists = true)?.takeIf { it.isArtist }
+                    ?.let { results.add(SearchResultItem.Collection(it)) }
+            } else if (filter == SearchFilterType.ALBUMS || filter == SearchFilterType.PLAYLISTS) {
                 parseListCard(renderer, includeArtists = false)?.let { results.add(SearchResultItem.Collection(it)) }
             } else {
                 val song = parseListSong(renderer)
